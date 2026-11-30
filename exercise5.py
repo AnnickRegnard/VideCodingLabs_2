@@ -1,10 +1,14 @@
-'''
-zigzag function from:
-https://www.geeksforgeeks.org/python/python-program-for-print-matrix-in-zag-zag-fashion/
-'''
-
 from first_seminar import ColorTranslator
 import numpy as np
+
+
+'''
+Test for Exercise 5:
+zigzag() is applied to an 8x8 matrix and then inverse_zigzag() rebuilds the original matrix.
+
+The logic for the zigzag function is taken from: 
+https://www.geeksforgeeks.org/python/python-program-for-print-matrix-in-zag-zag-fashion/
+'''
 
 matrix1 = np.array([
     [1, 2, 3, 4, 5, 6, 7, 8],
@@ -26,9 +30,7 @@ matrix2 = ColorTranslator()
 matrix_recovered = matrix2.inverse_zigzag(zigzagged)
 
 print("---- Zigzagged matrix result ----\n")
-for i in zigzagged_matrix:
-    for j in i:
-        print(j, end=" ")
+print(*zigzagged_matrix)
 print("\n")
 print("----------------------------------")
 
@@ -39,9 +41,7 @@ print("\n----------------------------------")
 
 '''
 Why this order?
-
 Because the next step after applying DCT is doing RLE. So we want to have a 
 resulting 1D array where the DCT coefficients with similar values are put one 
 after the other.
-
 '''

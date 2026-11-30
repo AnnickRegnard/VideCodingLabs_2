@@ -5,6 +5,20 @@ import numpy as np
 from PIL import Image, ImageFilter
 from matplotlib import pyplot as plt
 
+"""
+Test for Exercise 3:
+
+1. Saves the amazonas image in 4:4:4, 4:2:2, 4:2:0 and 4:1:1 with the commands...
+ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv444p images/amazonas_444.yuv
+ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv422p images/amazonas_422.yuv
+ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv420p images/amazonas_420.yuv
+ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv411p images/amazonas_411.yuv
+Then compares their sizes.
+
+2. Converts the amazonas image to YUV. Applies a Gaussian blur only to Y in one copy, 
+and only to U and V in another, to see which loss is more noticeable.
+"""
+
 path = 'images/'
 
 size411 = os.stat(path + 'amazonas_411.yuv').st_size
@@ -53,10 +67,8 @@ plt.show()
 
 
 '''
-Experiment: blur only the chroma (U, V) heavily. Then blur only the luma (Y). 
-Which one do you notice?
-
-Hint: FFmpeg extractplanes / mergeplanes, or do it in Python
-Explain in 2-3 lines why JPEG and every video codec do this
+Blurring luma (Y) is immediately noticeable because the human eye is much more sensitive to brightness 
+and fine spatial detail than to color. JPEG and video codecs exploit this by subsampling or compressing 
+chroma (U, V) more aggressively, saving significant bandwidth and storage with minimal perceived quality loss.
 '''
 
