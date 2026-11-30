@@ -1,6 +1,14 @@
+# S1 dependencies (existing)
 numpy
 scipy
 pillow
 matplotlib
 humanize
 PyWavelets
+
+# Practice 1 dependencies
+fastapi
+uvicorn[standard]
+
+# Test dependencies
+pytest

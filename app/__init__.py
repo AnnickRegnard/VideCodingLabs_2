@@ -1,0 +1,1 @@
+"""Practice 1 - JPEG as a Service: FastAPI application package."""
