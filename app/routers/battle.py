@@ -1,0 +1,65 @@
+"""JPEG vs JPEG2000 battle endpoint.
+
+Compares JPEG and JPEG2000 compression at a target file size.
+"""
+from fastapi import APIRouter, UploadFile, File, Query, HTTPException
+import numpy as np
+from PIL import Image
+import io
+
+from app.schemas import BattleResponse
+from services.ffmpeg_client import get_ffmpeg_client
+
+router = APIRouter(prefix="/battle", tags=["battle"])
+
+
+def _load_image(file: UploadFile) -> np.ndarray:
+    """Load uploaded file as RGB numpy array."""
+    try:
+        contents = file.file.read()
+        img = Image.open(io.BytesIO(contents))
+        # Convert to RGB if needed
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        return np.array(img)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
+
+
+@router.post("", response_model=BattleResponse)
+async def battle(
+    file: UploadFile = File(..., description="Image file to compress"),
+    target_size_bytes: int = Query(..., gt=0, description="Target file size in bytes")
+):
+    """Run JPEG vs JPEG2000 compression battle.
+
+    Compresses the uploaded image with both JPEG and JPEG2000
+    targeting the specified file size, then compares PSNR and SSIM.
+
+    Args:
+        file: Uploaded image file.
+        target_size_bytes: Target compressed file size in bytes.
+
+    Returns:
+        Battle results with metrics for both codecs and winner.
+    """
+    # Load image
+    img_array = _load_image(file)
+
+    # Get FFmpeg client
+    ffmpeg_client = get_ffmpeg_client()
+
+    # Check if FFmpeg service is available
+    if not ffmpeg_client.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="FFmpeg service not available. Set FFMPEG_SERVICE_URL to enable battle endpoint."
+        )
+
+    try:
+        result = ffmpeg_client.battle(img_array, target_size_bytes)
+        return BattleResponse(**result)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Battle failed: {str(e)}")

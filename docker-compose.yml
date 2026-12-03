@@ -1,0 +1,44 @@
+version: "3.8"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: practice1-api
+    ports:
+      - "8000:8000"
+    environment:
+      - FFMPEG_SERVICE_URL=http://ffmpeg:8080
+      - SHARED_DATA_DIR=/data
+    volumes:
+      - shared_data:/data
+    networks:
+      - practice1-network
+    depends_on:
+      - ffmpeg
+    restart: unless-stopped
+
+  ffmpeg:
+    build:
+      context: .
+      dockerfile: Dockerfile.ffmpeg
+    container_name: practice1-ffmpeg
+    # Override entrypoint to run the HTTP worker instead of ffmpeg directly
+    entrypoint: ["python3", "/usr/local/bin/ffmpeg_worker.py"]
+    volumes:
+      - shared_data:/data
+    networks:
+      - practice1-network
+    restart: unless-stopped
+    # Expose port 8080 internally (not published to host)
+    expose:
+      - "8080"
+
+volumes:
+  shared_data:
+    driver: local
+
+networks:
+  practice1-network:
+    driver: bridge

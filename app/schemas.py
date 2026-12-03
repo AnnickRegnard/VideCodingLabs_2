@@ -1,0 +1,93 @@
+"""Pydantic schemas for Practice 1 API endpoints.
+
+Defines request/response models for validation and documentation.
+"""
+from pydantic import BaseModel, Field, field_validator
+from typing import List, Union
+
+
+class RGBPixel(BaseModel):
+    """Single RGB pixel with validation."""
+    r: int = Field(..., ge=0, le=255, description="Red channel (0-255)")
+    g: int = Field(..., ge=0, le=255, description="Green channel (0-255)")
+    b: int = Field(..., ge=0, le=255, description="Blue channel (0-255)")
+
+
+class RGBToYUVRequest(BaseModel):
+    """Request for RGB to YUV conversion.
+
+    Accepts either a single pixel or a list of pixels.
+    """
+    pixels: Union[RGBPixel, List[RGBPixel]] = Field(
+        ..., description="Single RGB pixel or list of RGB pixels"
+    )
+
+    @field_validator("pixels", mode="before")
+    @classmethod
+    def ensure_list(cls, v):
+        """Convert single pixel to list for uniform processing."""
+        if isinstance(v, dict):
+            return [v]
+        return v
+
+
+class RGBToYUVResponse(BaseModel):
+    """Response for RGB to YUV conversion."""
+    pixels: List[dict] = Field(..., description="List of YUV pixels as dicts with y, u, v")
+
+
+class ResizeRequest(BaseModel):
+    """Query parameters for image resize."""
+    scale: int = Field(default=2, ge=1, description="Downscale factor (>=1)")
+
+
+class ChromaSubsampling(str):
+    """Valid chroma subsampling modes."""
+    YUV444 = "4:4:4"
+    YUV422 = "4:2:2"
+    YUV420 = "4:2:0"
+
+
+class ChromaRequest(BaseModel):
+    """Query parameters for chroma subsampling."""
+    subsampling: str = Field(
+        default="4:2:0",
+        pattern=r"^(4:4:4|4:2:2|4:2:0)$",
+        description="Chroma subsampling mode: 4:4:4, 4:2:2, or 4:2:0"
+    )
+
+
+class JPEGEncodeRequest(BaseModel):
+    """Query parameters for JPEG encoding."""
+    quality_factor: int = Field(
+        default=50, ge=1, le=100, description="JPEG quality factor (1-100)"
+    )
+
+
+class JPEGEncodeResponse(BaseModel):
+    """Response for JPEG encoding."""
+    size_rle_pairs: int = Field(..., description="Number of RLE pairs (compressed size)")
+    estimated_bytes: int = Field(..., description="Estimated bytes (~2 bytes per RLE pair)")
+    psnr: float = Field(..., description="Peak Signal-to-Noise Ratio in dB")
+    quality_factor: int = Field(..., description="Quality factor used for encoding")
+
+
+class HealthResponse(BaseModel):
+    """Health check response."""
+    status: str = "ok"
+
+
+class BattleCompressionResult(BaseModel):
+    """Result for a single compression method in battle."""
+    size_bytes: int = Field(..., description="Output file size in bytes")
+    psnr: float = Field(..., description="Peak Signal-to-Noise Ratio in dB")
+    ssim: float = Field(..., description="Structural Similarity Index")
+    quality_param: int = Field(..., description="Quality parameter used (q:v for JPEG, compression_level for JPEG2000)")
+
+
+class BattleResponse(BaseModel):
+    """Response for JPEG vs JPEG2000 battle."""
+    target_size_bytes: int = Field(..., description="Target file size in bytes")
+    jpeg: BattleCompressionResult = Field(..., description="JPEG compression result")
+    jpeg2000: BattleCompressionResult = Field(..., description="JPEG2000 compression result")
+    winner: str = Field(..., description="Winner: 'jpeg' or 'jpeg2000' (based on SSIM)")

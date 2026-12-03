@@ -9,6 +9,10 @@ PyWavelets
 # Practice 1 dependencies
 fastapi
 uvicorn[standard]
+python-multipart
+requests
 
 # Test dependencies
 pytest
+pytest-cov
+httpx

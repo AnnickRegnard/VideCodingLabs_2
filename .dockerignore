@@ -15,8 +15,8 @@ env/
 # Images directory
 images/
 
-# Tests directory
-tests/
+# Tests directory (keep test files for Docker-based testing)
+# tests/
 
 # IDE and editor directories
 .vscode/

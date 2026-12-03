@@ -6,12 +6,14 @@ This package provides modular access to all S1 components:
 - huffman: Node, build_huffman_tree, generate_huffman_codes
 - mini_jpeg: MiniJPEG and psnr
 - dwt: DWT and ffmpeg_metric
+- ffmpeg_client: FFmpegClient for distributed FFmpeg processing
 """
 from services.color import ColorTranslator
 from services.dct import QY, DCTQuantization
 from services.huffman import Node, build_huffman_tree, generate_huffman_codes
 from services.mini_jpeg import MiniJPEG, psnr
 from services.dwt import DWT, ffmpeg_metric
+from services.ffmpeg_client import FFmpegClient, get_ffmpeg_client
 
 __all__ = [
     "ColorTranslator",
@@ -24,4 +26,6 @@ __all__ = [
     "psnr",
     "DWT",
     "ffmpeg_metric",
+    "FFmpegClient",
+    "get_ffmpeg_client",
 ]

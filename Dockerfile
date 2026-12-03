@@ -5,6 +5,8 @@ FROM python:3.11-slim
 # and to ensure output is sent straight to terminal without buffering
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+# Add /app to PYTHONPATH so modules can be imported from anywhere
+ENV PYTHONPATH=/app
 
 # Set working directory inside the container
 WORKDIR /app
@@ -19,8 +21,10 @@ COPY requirements.txt .
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the application code
+# Copy the application code, services, and tests
 COPY app/ ./app/
+COPY services/ ./services/
+COPY tests/ ./tests/
 
 # Expose the port the app runs on
 EXPOSE 8000
