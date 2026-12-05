@@ -7,9 +7,11 @@ with SHARED_DATA_DIR pointing at a pytest tmp dir. ffmpeg is not installed in
 the API image where the tests run, so subprocess.run inside the worker module
 is replaced by a fake that records the command and pretends ffmpeg succeeded.
 """
+import socket
 import subprocess
+import time
 import threading
-from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
 
 import pytest
 import requests
@@ -30,6 +32,7 @@ class FakeFFmpeg:
 
     def __call__(self, cmd, **kwargs):
         self.commands.append(list(cmd))
+        self.kwargs = kwargs
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=self.stderr)
 
 
@@ -39,7 +42,7 @@ def worker(tmp_path, monkeypatch):
     fake = FakeFFmpeg()
     monkeypatch.setattr(ffmpeg_worker, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
-    server = HTTPServer(("127.0.0.1", 0), ffmpeg_worker.FFmpegHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ffmpeg_worker.FFmpegHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     (tmp_path / "in.png").write_bytes(b"\x89PNG fake")
@@ -229,3 +232,110 @@ def test_chroma_valid_modes(worker, mode, pix_fmt):
     assert r.status_code == 200
     cmd = fake.commands[0]
     assert cmd[cmd.index("-pix_fmt") + 1] == pix_fmt
+
+
+# ============================================================
+# Group D: threaded server, body limits, timeouts
+# (#16 long request blocks the worker, #19 malformed bodies, #20 slowloris)
+# ============================================================
+
+def _raw_request(base, raw, timeout=5):
+    """Send raw bytes to the worker and return the status line ('' if none)."""
+    host, port = base.replace("http://", "").split(":")
+    with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+        sock.sendall(raw)
+        data = b""
+        try:
+            while b"\r\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        except socket.timeout:
+            pass
+    return data.split(b"\r\n", 1)[0].decode("latin-1")
+
+
+def _post_raw(base, body, length=None, extra=b""):
+    length = len(body) if length is None else length
+    head = (b"POST /resize HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            + (b"Content-Length: " + str(length).encode() + b"\r\n" if length != "none" else b"")
+            + extra + b"\r\n")
+    return _raw_request(base, head + body)
+
+
+@pytest.mark.parametrize("body,expected", [
+    (b"\xff\xfe\x00 not utf-8", "400"),          # #19 non-UTF-8
+    (b"[1, 2, 3]", "400"),                       # #19 JSON list, not an object
+    (b'"just a string"', "400"),
+    (b"{not json", "400"),
+    (b'{"input_file": 5, "output_file": ["x"], "scale": 2}', "400"),   # wrong types
+])
+def test_malformed_bodies_get_400_json(worker, body, expected):
+    """#19: malformed bodies get an HTTP answer instead of a dropped connection."""
+    base, fake, _ = worker
+    assert expected in _post_raw(base, body)
+    assert fake.commands == []
+
+
+def test_body_size_limits(worker):
+    """#19: missing, invalid, negative and oversized Content-Length."""
+    base, fake, _ = worker
+    assert " 411 " in _post_raw(base, b"{}", length="none")
+    assert " 400 " in _post_raw(base, b"{}", length="abc")
+    assert " 400 " in _post_raw(base, b"{}", length=-5)
+    # Claims 10 GB but sends nothing: must be refused without reading
+    assert " 413 " in _post_raw(base, b"", length=10 * 1024 ** 3)
+    assert fake.commands == []
+
+
+def test_threaded_server_answers_while_a_client_stalls(worker, monkeypatch):
+    """#16/#20: one stalled connection no longer blocks other requests."""
+    base, _, _ = worker
+    host, port = base.replace("http://", "").split(":")
+    stalled = socket.create_connection((host, int(port)))
+    try:
+        # Half a request: headers promise a body that never arrives
+        stalled.sendall(b"POST /resize HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n{")
+        start = time.monotonic()
+        r = requests.get(f"{base}/health", timeout=3)
+        assert r.status_code == 200
+        assert time.monotonic() - start < 1.0
+    finally:
+        stalled.close()
+
+
+def test_slow_client_is_disconnected(worker, monkeypatch):
+    """#20: the socket timeout closes a connection that never finishes."""
+    base, _, _ = worker
+    monkeypatch.setattr(ffmpeg_worker.FFmpegHandler, "timeout", 1)
+    host, port = base.replace("http://", "").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as sock:
+        sock.sendall(b"POST /resize HTTP/1.1\r\nHost: x\r\n")   # headers never end
+        start = time.monotonic()
+        assert sock.recv(1024) == b""        # server closed the connection
+        assert time.monotonic() - start < 4
+
+
+def test_ffmpeg_runs_with_timeout_and_pixel_cap(worker):
+    """#16: every ffmpeg run has a timeout and a decoder pixel limit."""
+    base, fake, _ = worker
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png", "scale": 2})
+    assert r.status_code == 200
+    assert fake.kwargs["timeout"] == ffmpeg_worker.FFMPEG_TIMEOUT_S
+    cmd = fake.commands[0]
+    assert cmd[cmd.index("-max_pixels") + 1] == str(ffmpeg_worker.MAX_INPUT_PIXELS)
+
+
+def test_ffmpeg_timeout_reported(worker, monkeypatch):
+    base, _, _ = worker
+
+    def too_slow(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", too_slow)
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png", "scale": 2})
+    assert r.json()["success"] is False
+    # the slot is released again after a timeout
+    assert ffmpeg_worker._ffmpeg_slots.acquire(timeout=0.1)
+    ffmpeg_worker._ffmpeg_slots.release()

@@ -14,7 +14,7 @@ import tempfile
 import time
 import os
 import shutil
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import threading
 
@@ -37,9 +37,21 @@ logger = logging.getLogger("ffmpeg_worker")
 # - inputs may only be read through the local "file" protocol (no http://,
 #   tcp://, concat: ... so no SSRF and no reading through other protocols)
 # - outputs are a single frame and at most 50 MB (no multi-GB video files)
-INPUT_OPTS = ["-protocol_whitelist", "file"]
+#
+# Ex 10, D: decoders also refuse pictures above MAX_INPUT_PIXELS (25 MP, the
+# same limit the API uses), so one request cannot make ffmpeg allocate GBs.
+MAX_INPUT_PIXELS = 25_000_000
+INPUT_OPTS = ["-protocol_whitelist", "file", "-max_pixels", str(MAX_INPUT_PIXELS)]
 MAX_OUTPUT_BYTES = 50 * 1024 * 1024
 OUTPUT_LIMITS = ["-frames:v", "1", "-fs", str(MAX_OUTPUT_BYTES)]
+
+# Request limits (Ex 10, D)
+MAX_BODY_BYTES = 64 * 1024       # requests are small JSON objects
+SOCKET_TIMEOUT_S = 10            # slow clients (slowloris) are dropped
+FFMPEG_TIMEOUT_S = 30            # a 25 MP JPEG2000 encode takes ~8 s
+MAX_CONCURRENT_FFMPEG = 4        # threads may queue, ffmpeg processes may not pile up
+QUEUE_WAIT_S = 30                # wait for a free ffmpeg slot, then 503
+_ffmpeg_slots = threading.BoundedSemaphore(MAX_CONCURRENT_FFMPEG)
 
 # Allowed numeric ranges for the battle operations
 JPEG_Q_MIN, JPEG_Q_MAX = 2, 31            # ffmpeg -q:v range for mjpeg
@@ -124,6 +136,10 @@ def _logged(handler_method):
 class FFmpegHandler(BaseHTTPRequestHandler):
     """HTTP request handler for FFmpeg operations."""
 
+    # socket timeout for every read/write on the connection (Ex 10, D):
+    # a client that sends headers or body too slowly is disconnected
+    timeout = SOCKET_TIMEOUT_S
+
     @_logged
     def do_GET(self):
         """Handle GET requests (health check)."""
@@ -141,14 +157,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # Read request body
-        content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
-
-        try:
-            data = json.loads(body) if body else {}
-        except json.JSONDecodeError:
-            self._send_error(400, "Invalid JSON")
+        data = self._read_json_body()
+        if data is None:
             return
 
         # Route to appropriate handler. Only fixed operations exist: the
@@ -167,6 +177,41 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._handle_metrics(data)
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
+
+    def _read_json_body(self):
+        """Read and parse the JSON body; send 4xx and return None if invalid.
+
+        Ex 10, D: Content-Length must be a number <= MAX_BODY_BYTES, the body
+        must be UTF-8 JSON and its top level must be an object. Before, a
+        missing/huge/negative length, bad UTF-8 or a JSON list crashed the
+        handler and the connection was dropped without a response.
+        """
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            self._send_error(411, "Content-Length required")
+            return None
+        try:
+            length = int(raw_length)
+        except ValueError:
+            self._send_error(400, "Invalid Content-Length")
+            return None
+        if length < 0:
+            self._send_error(400, "Invalid Content-Length")
+            return None
+        if length > MAX_BODY_BYTES:
+            self.close_connection = True   # do not read the oversized body
+            self._send_error(413, f"Body larger than {MAX_BODY_BYTES} bytes")
+            return None
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_error(400, "Body must be UTF-8 JSON")
+            return None
+        if not isinstance(data, dict):
+            self._send_error(400, "Body must be a JSON object")
+            return None
+        return data
 
     def _handle_resize(self, data):
         """Handle image resize request."""
@@ -317,12 +362,20 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         # shlex.join quotes each argument so the log line is unambiguous.
         start = time.monotonic()
         command_str = shlex.join(str(part) for part in cmd)
+        # At most MAX_CONCURRENT_FFMPEG processes at once (Ex 10, D)
+        if not _ffmpeg_slots.acquire(timeout=QUEUE_WAIT_S):
+            logger.warning("ffmpeg client=%s returncode=BUSY command=%s",
+                           self.client_address[0], command_str)
+            return {"success": False, "error": "FFmpeg worker busy",
+                    "command": " ".join(cmd)}
         try:
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
-                timeout=60,
+                # errors="replace": undecodable ffmpeg output can no longer
+                # raise UnicodeDecodeError in the handler (Ex 10, D)
+                text=True, errors="replace",
+                timeout=FFMPEG_TIMEOUT_S,
                 cwd=DATA_DIR
             )
             logger.info(
@@ -345,7 +398,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             )
             return {
                 "success": False,
-                "error": "FFmpeg timeout (60s)",
+                "error": f"FFmpeg timeout ({FFMPEG_TIMEOUT_S}s)",
                 "command": " ".join(cmd)
             }
         except Exception as e:
@@ -359,6 +412,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 "error": str(e),
                 "command": " ".join(cmd)
             }
+        finally:
+            _ffmpeg_slots.release()
 
     def _send_json(self, data, status=200):
         """Send JSON response."""
@@ -378,8 +433,13 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
 
 def run_server():
-    """Run the HTTP server."""
-    server = HTTPServer(("0.0.0.0", 8080), FFmpegHandler)
+    """Run the HTTP server.
+
+    ThreadingHTTPServer (Ex 10, D): one thread per connection, so a slow or
+    long request no longer blocks /health and every other request.
+    """
+    server = ThreadingHTTPServer(("0.0.0.0", 8080), FFmpegHandler)
+    server.daemon_threads = True
     logger.info("FFmpeg HTTP worker starting on port 8080 (data dir %s)", DATA_DIR)
     server.serve_forever()
 
