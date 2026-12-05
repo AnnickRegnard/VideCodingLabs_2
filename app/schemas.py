@@ -3,7 +3,11 @@
 Defines request/response models for validation and documentation.
 """
 from pydantic import BaseModel, Field, field_validator
-from typing import List, Union
+from typing import Annotated, List, Union
+
+# Most pixels accepted by /color/rgb-to-yuv in one request (Ex 10, F).
+# The endpoint converts individual pixels; whole images go to /image/*.
+MAX_PIXELS_PER_REQUEST = 10_000
 
 
 class RGBPixel(BaseModel):
@@ -18,8 +22,9 @@ class RGBToYUVRequest(BaseModel):
 
     Accepts either a single pixel or a list of pixels.
     """
-    pixels: Union[RGBPixel, List[RGBPixel]] = Field(
-        ..., description="Single RGB pixel or list of RGB pixels"
+    pixels: Union[RGBPixel,
+                  Annotated[List[RGBPixel], Field(max_length=MAX_PIXELS_PER_REQUEST)]] = Field(
+        ..., description=f"Single RGB pixel or list of up to {MAX_PIXELS_PER_REQUEST} RGB pixels"
     )
 
     @field_validator("pixels", mode="before")

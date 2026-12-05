@@ -4,7 +4,7 @@ This module creates the FastAPI app with all endpoints registered.
 """
 from fastapi import FastAPI
 
-from app.limits import BodySizeLimitMiddleware, MAX_REQUEST_BYTES
+from app.limits import BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES
 # Import routers
 from app.routers import color, image, jpeg, battle
 
@@ -15,8 +15,10 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Refuse request bodies larger than an image upload may be (Ex 10, E)
-app.add_middleware(BodySizeLimitMiddleware, default=MAX_REQUEST_BYTES)
+# Refuse request bodies larger than an image upload may be (Ex 10, E), and
+# JSON bodies for the pixel conversion larger than 512 KB (Ex 10, F)
+app.add_middleware(BodySizeLimitMiddleware, default=MAX_REQUEST_BYTES,
+                   limits={"/color/": MAX_JSON_BODY_BYTES})
 
 # Register routers
 app.include_router(color.router)

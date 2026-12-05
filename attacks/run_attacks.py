@@ -1175,30 +1175,41 @@ def attack_1():
 
 def attack_24():
     res = Result(24, "1,000,000 pixels in one JSON body", "POST /color/rgb-to-yuv")
-    body = json.dumps({"pixels": [{"r": 1, "g": 2, "b": 3}] * 1_000_000}).encode()
-    mem = MemoryMonitor(API_CONTAINER)
-    health = HealthMonitor()
-    mem.start()
-    health.start()
-    start = time.monotonic()
-    try:
-        r = requests.post(f"{API}/color/rgb-to-yuv", data=body, timeout=180,
-                          headers={"Content-Type": "application/json"})
-        status, size = r.status_code, len(r.content)
-    except requests.RequestException as exc:
-        status, size = type(exc).__name__, 0
-    res.seconds = time.monotonic() - start
-    time.sleep(1)
-    health.stop()
-    mem.stop()
-    res.status = status
-    res.add(f"request body {len(body) / 2**20:.0f} MB, response {size / 2**20:.0f} MB")
-    res.add(mem.text())
-    res.add(health.summary())
-    res.add(wait_healthy("attack 24"))
-    blocked_loop = health.worst("api") > 2
-    res.verdict = ("WORKED" if blocked_loop or mem.delta_mb() > 500
-                   else "PARTIAL" if status == 200 else "BLOCKED")
+    # 1,000,000 pixels is the original attack (~26 MB). After the upload limit
+    # (group E) that alone is refused by the general 21 MB body limit, so the
+    # list-size fix (group F) is checked with bodies that pass it: 700,000
+    # pixels (~18 MB) and 10,001 pixels (one over the per-request maximum).
+    statuses, worst_delta, loop_blocked, total = [], 0.0, False, 0.0
+    for count in (1_000_000, 700_000, 10_001):
+        body = json.dumps({"pixels": [{"r": 1, "g": 2, "b": 3}] * count}).encode()
+        mem = MemoryMonitor(API_CONTAINER)
+        health = HealthMonitor()
+        mem.start()
+        health.start()
+        start = time.monotonic()
+        try:
+            r = requests.post(f"{API}/color/rgb-to-yuv", data=body, timeout=180,
+                              headers={"Content-Type": "application/json"})
+            status, size = r.status_code, len(r.content)
+        except requests.RequestException as exc:
+            status, size = type(exc).__name__, 0
+        secs = time.monotonic() - start
+        total += secs
+        time.sleep(1)
+        health.stop()
+        mem.stop()
+        statuses.append(status)
+        worst_delta = max(worst_delta, mem.delta_mb())
+        loop_blocked = loop_blocked or health.worst("api") > 2
+        res.add(f"{count:,} pixels: request body {len(body) / 2**20:.1f} MB -> HTTP {status} "
+                f"in {secs:.1f}s, response {size / 2**20:.1f} MB")
+        res.add(f"  {mem.text()}")
+        res.add(f"  {health.summary()}")
+        res.add(f"  {wait_healthy('attack 24')}")
+    res.status, res.seconds = "/".join(map(str, statuses)), total
+    refused = all(s in (413, 422) for s in statuses)
+    res.verdict = ("WORKED" if loop_blocked or worst_delta > 500
+                   else "BLOCKED" if refused else "PARTIAL")
     report(res)
 
 

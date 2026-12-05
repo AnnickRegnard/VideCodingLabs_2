@@ -450,3 +450,46 @@ def test_jpeg_encode_tiny_image_is_400(size):
 def test_jpeg_encode_8x8_still_works():
     r = api.post("/jpeg/encode", files={"file": ("t.png", _png(8, 8), "image/png")})
     assert r.status_code == 200
+
+
+# ============================================================
+# Group F: bounded /color/rgb-to-yuv payload
+# (#24 1,000,000 pixels in one JSON body)
+# ============================================================
+
+from app.schemas import MAX_PIXELS_PER_REQUEST   # noqa: E402
+
+PIXEL = {"r": 1, "g": 2, "b": 3}
+
+
+def test_rgb_to_yuv_max_pixels_still_works():
+    r = api.post("/color/rgb-to-yuv", json={"pixels": [PIXEL] * MAX_PIXELS_PER_REQUEST})
+    assert r.status_code == 200
+    assert len(r.json()["pixels"]) == MAX_PIXELS_PER_REQUEST
+
+
+def test_rgb_to_yuv_one_pixel_too_many_is_422():
+    """#24: the list length is validated (Pydantic max_length)."""
+    r = api.post("/color/rgb-to-yuv", json={"pixels": [PIXEL] * (MAX_PIXELS_PER_REQUEST + 1)})
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("count", [100_000, 700_000])
+def test_rgb_to_yuv_large_body_is_413_before_parsing(count):
+    """#24: bodies over 512 KB never reach the JSON parser."""
+    r = api.post("/color/rgb-to-yuv", json={"pixels": [PIXEL] * count})
+    assert r.status_code == 413
+
+
+def test_single_pixel_object_still_accepted():
+    r = api.post("/color/rgb-to-yuv", json={"pixels": {"r": 255, "g": 128, "b": 0}})
+    assert r.status_code == 200
+    assert r.json()["pixels"] == [{"y": 146, "u": 53, "v": 193}]
+
+
+def test_body_limit_applies_per_path():
+    """The 512 KB JSON limit is only for /color; uploads keep 21 MB."""
+    middleware = limits.BodySizeLimitMiddleware(None, default=limits.MAX_REQUEST_BYTES,
+                                                limits={"/color/": limits.MAX_JSON_BODY_BYTES})
+    assert middleware._limit_for("/color/rgb-to-yuv") == limits.MAX_JSON_BODY_BYTES
+    assert middleware._limit_for("/image/resize") == limits.MAX_REQUEST_BYTES

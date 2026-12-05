@@ -23,6 +23,10 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024          # 20 MB per image upload
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024       # boundaries, headers, form fields
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
 MAX_IMAGE_PIXELS = 25_000_000                # 25 MP, e.g. 6000x4000 photos
+# JSON body limit for /color/* (Ex 10, F): 10,000 pixels written as
+# {"r": 255, "g": 255, "b": 255} take ~330 KB, so 512 KB leaves room for
+# pretty-printed JSON and still stops multi-MB bodies before parsing.
+MAX_JSON_BODY_BYTES = 512 * 1024
 
 # Pillow warns above MAX_IMAGE_PIXELS and only raises above twice that; make
 # the warning an error so the limit really is MAX_IMAGE_PIXELS.
