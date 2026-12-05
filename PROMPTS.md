@@ -628,6 +628,48 @@ def test_battle_without_ffmpeg_service(test_image_file, monkeypatch):
 >
 > Log this prompt verbatim in PROMPTS.md → Exercise 10. Propose the commit "test(ex10): attack script and baseline results before fixes" and wait for my OK. DO NOT fix anything yet.
 
+**Prompt 3: fix the attacks, one commit per group**
+
+> Now fix the attacks that WORKED or were PARTIAL. One commit per group below, in this order. For EVERY group:
+> 1. apply the minimal clean fix, commented, PEP8
+> 2. add regression tests in tests/ (new file tests/test_security.py is fine; for the worker, test its handler functions directly or with a real local server)
+> 3. rebuild and run `docker compose run --rm api pytest --cov=app --cov=services`: all pass, coverage ≥ 70%
+> 4. re-run the related attacks with `--only` and confirm they now show BLOCKED
+> 5. after any worker change, run ONE real /battle and one /image/resize in compose and check the worker logs. The tests mock the FFmpeg client, so they won't catch a broken battle.
+> 6. if all of that is green, commit with the message shown, and continue with the next group without asking me. STOP and ask me only if a fix breaks an Ex 4–6 endpoint, changes battle results noticeably, or needs a design decision not covered here.
+>
+> GROUPS:
+> A. fix(worker): replace generic /run with fixed operations. Fixes #13, #14, #15, #17, #18. Remove /run. Add dedicated endpoints for what battle actually needs (e.g. encode JPEG with q, encode JPEG2000 with compression level, compute PSNR/SSIM) that accept only file names + validated numeric params and build the ffmpeg command server-side. Add `-protocol_whitelist file` and a max output size / duration where relevant. Update services/ffmpeg_client.py to use them.
+> B. fix(worker): confine all paths to the shared dir. Fixes #10, #11. One safe_path() helper: basename only, resolved path must stay inside SHARED_DATA_DIR, reject absolute paths and '..'. Use it in every endpoint. This also finishes the #16 limitation from Ex 9: remove the hard-coded /data in ffmpeg_client.py.
+> C. fix(worker): validate resize/chroma params. Fixes #12, #23. scale must be an int in a sane range, never pasted raw into -vf. subsampling must be in a whitelist, otherwise 400 (no silent fallback).
+> D. fix(worker): threaded server, body limits, timeouts. Fixes #16, #19, #20. ThreadingHTTPServer, Content-Length cap, socket timeout, return 400 JSON for malformed/non-UTF-8/wrong-type bodies, ffmpeg subprocess timeout, capped input dimensions.
+> E. fix(api): upload size and pixel limits. Fixes #1, #3, #8. Max upload size (e.g. 20 MB) checked without reading everything into RAM, Image.MAX_IMAGE_PIXELS lowered (e.g. 25 MP) and DecompressionBombWarning treated as an error, images smaller than 8×8 → 400 instead of 500. Choose limits so that images/amazonas.jpg still works in the README examples, or tell me if it can't.
+> F. fix(api): bound /color/rgb-to-yuv payload. Fixes #24. Max number of pixels in the list (Pydantic max_length) and a request body size limit.
+> G. fix(api): keep the event loop free + isolate battle files. Fixes #4, #25, #27 TOGETHER. Run CPU-heavy work in the threadpool (plain `def` endpoints or run_in_threadpool), cap image size for /jpeg/encode so one request can't take minutes, and make each battle use its own unique temp directory/prefix in /data with cleanup limited to its own files (no glob of other requests' files). Re-run #25 AND #27, both must pass.
+> H. fix: generic error messages. Fixes #28. Return generic client-facing errors, log the details server-side (no ffmpeg stderr, paths or commands in responses).
+> I. build(compose): resource limits. Fixes #29. mem_limit, cpus and pids_limit for both services, chosen so the tests and a normal /battle still run comfortably on my Docker Desktop.
+> J. fix(services): remove shell=True. Fixes #31. In services/color.py and services/dwt.py, pass list args instead of f-string shell commands. S1 tests must still pass.
+>
+> NOT FIXING (document only): #30 (no auth between API and worker). The worker is only reachable on the internal compose network and, after A–D, only exposes fixed, validated operations. Adding a shared token means managing a secret for little gain in this project. Record it as an accepted residual risk. #32 is note only.
+>
+> When all groups are done: show me `git log --oneline` with the new commits, and a table attack → group → commit hash → re-run verdict. Keep logging my prompt verbatim in PROMPTS.md → Exercise 10. Don't push. Don't write AI_ATTACKS.md yet.
+
+**Prompt 4: speed-up decisions during the fixes**
+
+> Speed-up decisions:
+> 1. Yes to option 1: skip the per-group --only re-runs of the slow attacks (#3, #4, #25). Keep the quick ones. Do ONE full run at the end of all groups into docs/attacks_after.txt instead. That also replaces the re-run in Prompt 6.
+> 2. Yes to option 2: J doesn't need the battle/resize check; I needs only one quick /battle under the new limits.
+> 3. Yes to option 3: don't rebuild the ffmpeg image for API-only groups.
+> 4. DROP group J. #31 is latent (no API route reaches that code, as your own grep showed). Record it in the final table as "not fixed — accepted risk, only reachable from s1_scripts/".
+> Keep pytest + coverage per group, and #25 + #27 must still pass together for G (in the final full run is fine).
+> When the final full run is done, give me the table attack → group → commit hash → verdict, and stop.
+
+**Prompt 5: answer to the /jpeg/encode cap question (group G)**
+
+Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/encode` (measured 151 s; `amazonas_1_2.jpg` 14.5 s) and stop one request taking minutes. Options: 1 MP cap and README examples → `amazonas_1_2.jpg`; 4 MP cap and keep README; vectorise Mini-JPEG.
+
+> Option 1. Make the 400 message say the limit clearly (e.g. "image too large for /jpeg/encode: max 1 MP"), and in AI_ATTACKS.md note option 3 (vectorising MiniJPEG) as possible future work.
+
 ### Verification Steps
 <!-- Checklist of what was verified -->
 
