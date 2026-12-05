@@ -221,3 +221,9 @@ __marimo__/
 
 # Large generated media (regenerate with the ffmpeg commands in s1_scripts/exercise3.py)
 *.yuv
+
+# Ex 10 attack scratch output (the attack script writes its files to a temp dir
+# inside the container; this is only a safety net)
+attack/
+attacks/tmp/
+attacks/output/

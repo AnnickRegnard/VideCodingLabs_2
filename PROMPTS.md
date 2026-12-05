@@ -591,7 +591,42 @@ def test_battle_without_ffmpeg_service(test_image_file, monkeypatch):
 ## Exercise 10: AI as Attacker
 
 ### Prompt Used
-<!-- Paste the exact prompt(s) used for Exercise 10 here -->
+
+**Prompt 1: attack plan (no fixes)**
+
+> Exercise 10: AI as attacker. Act as a pentester against our running API (localhost:8000) and the internal FFmpeg worker. Read the code first. Don't fix anything yet.
+>
+> List concrete attacks with the exact payload/command to try. Include at least:
+> - huge uploads (e.g. 500 MB) and decompression bombs (tiny PNG with 50000×50000 dimensions)
+> - corrupt/truncated images, non-image files renamed .png, empty files
+> - filenames like ../../etc/passwd and absolute paths, both on the API and on ffmpeg_worker.py endpoints (/resize, /chroma, /run) through a container on the same network
+> - abuse of the worker /run endpoint (arbitrary ffmpeg args: reading /etc/passwd as input, writing outside /data, huge -s sizes)
+> - extreme parameters: scale=0/huge, target size 0/negative/1e12, invalid chroma mode, enormous pixel arrays in /color/rgb-to-yuv
+> - 100 concurrent requests (check whether CPU-bound work inside `async def` blocks the event loop, and whether temp file names in /data collide between concurrent requests)
+> - anything else you find in the code.
+>
+> Output a table: # | target | attack | expected impact | how to test.
+
+**Prompt 2: worker logging, then run the attacks (no fixes)**
+
+> Good plan. Two steps, two separate commits.
+>
+> STEP A — worker logging (own commit, before any attack):
+> Add request logging to ffmpeg_worker.py using the logging module to stdout: timestamp, client IP, method, path, the ffmpeg command it runs, return code and duration. Don't change any other behaviour of the worker (the vulnerabilities must stay for now). Rebuild, check `docker compose logs ffmpeg` shows a line when I call /image/resize, run the tests, and propose the commit message "feat(worker): request logging for attack evidence". Wait for my OK.
+>
+> STEP B — run the attacks (after I OK step A):
+> Write attacks/run_attacks.py (PEP8, commented, cite sources if you copy anything) that runs ALL 32 attacks from your table, or prints "note only" for 31 and 32. Constraints:
+> - I'm on Windows PowerShell with no local Python, so the script must run inside a container on the compose network, e.g. `docker run --rm --network videcodinglabs_2_practice1-network -v ${PWD}:/repo -w /repo videcodinglabs_2-api python attacks/run_attacks.py`. Use http://api:8000 and http://ffmpeg:8080. Give me the exact PowerShell command in the README section later.
+> - Generate all attack files at runtime in a temp dir inside the container, never in the repo. Add attack/ and any temp output to .gitignore just in case.
+> - For attack 27 (battle race), run it inside the api container (`docker compose exec api python ...`) or as a separate mode of the script — your choice, but explain it.
+> - Order: control tests first, then worker attacks (10–20), then the extreme parameters, then the API DoS attacks, with the heaviest LAST.
+> - SAFETY, because this is Docker Desktop on my laptop: scale down the destructive attacks to the minimum needed to show they work, one request at a time, with client timeouts. 1: one 200 MB upload, not 5×500 MB. 3: one request per endpoint, and stop if memory gets close to the VM limit (check `docker info` for total memory first). 4 and 25: cap at 60 s. 16: -t 20. 17: -t 5, then measure /data size and delete the file. 18: -t 5. 20: hold the connection 30 s. After each heavy attack, wait until both containers are healthy again before continuing.
+> - For each attack, record: id, name, target, HTTP status, response time, evidence (first 200 chars of the body, leaked bytes, file created, /health latency during the attack, container restarts/OOMKilled, healthy/unhealthy), and the verdict WORKED / BLOCKED / PARTIAL.
+> - At the end, print a summary table.
+>
+> Run it, save the full output to docs/attacks_before.txt and `docker compose logs ffmpeg api` to docs/attacks_before_logs.txt (truncate if huge), and leave the stack healthy and /data clean afterwards. Then tell me which predictions were wrong. That's interesting for the report.
+>
+> Log this prompt verbatim in PROMPTS.md → Exercise 10. Propose the commit "test(ex10): attack script and baseline results before fixes" and wait for my OK. DO NOT fix anything yet.
 
 ### Verification Steps
 <!-- Checklist of what was verified -->
