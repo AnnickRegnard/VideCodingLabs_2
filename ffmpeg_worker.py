@@ -13,6 +13,10 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 import threading
 
+# Shared volume path, read from the environment so the api and ffmpeg
+# containers use the same setting (Ex 9, #16). Defaults to /data.
+DATA_DIR = os.environ.get("SHARED_DATA_DIR", "/data")
+
 
 class FFmpegHandler(BaseHTTPRequestHandler):
     """HTTP request handler for FFmpeg operations."""
@@ -64,8 +68,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(400, "Missing input_file or output_file")
             return
 
-        input_path = os.path.join("/data", input_file)
-        output_path = os.path.join("/data", output_file)
+        input_path = os.path.join(DATA_DIR, input_file)
+        output_path = os.path.join(DATA_DIR, output_file)
 
         if not os.path.exists(input_path):
             self._send_error(404, f"Input file not found: {input_path}")
@@ -91,8 +95,8 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(400, "Missing input_file or output_file")
             return
 
-        input_path = os.path.join("/data", input_file)
-        output_path = os.path.join("/data", output_file)
+        input_path = os.path.join(DATA_DIR, input_file)
+        output_path = os.path.join(DATA_DIR, output_file)
 
         if not os.path.exists(input_path):
             self._send_error(404, f"Input file not found: {input_path}")
@@ -146,7 +150,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 capture_output=True,
                 text=True,
                 timeout=60,
-                cwd="/data"
+                cwd=DATA_DIR
             )
             return {
                 "success": result.returncode == 0,
