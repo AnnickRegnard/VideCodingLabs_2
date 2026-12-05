@@ -7,7 +7,7 @@ A containerized FastAPI microservice for JPEG/JPEG2000 image processing, built a
 This service provides a REST API for image processing operations using JPEG and JPEG2000 codecs. It consists of two Docker containers communicating over a shared volume and HTTP:
 
 - **API Container (`practice1-api`)**: FastAPI application exposing 6 endpoints on port 8000
-- **FFmpeg Container (`practice1-ffmpeg`)**: Lightweight HTTP worker running `ffmpeg_worker.py` on internal port 8080, executing FFmpeg commands on a shared volume
+- **FFmpeg Container (`practice1-ffmpeg`)**: Lightweight HTTP worker running `ffmpeg_worker.py` on internal port 8080. It offers a fixed set of operations (resize, chroma, JPEG / JPEG2000 encode, PSNR+SSIM) on files in the shared volume; it never runs arbitrary FFmpeg arguments (see [Security hardening](#security-hardening-exercise-10))
 
 ### API Endpoints
 
@@ -27,21 +27,22 @@ This service provides a REST API for image processing operations using JPEG and 
 ```mermaid
 flowchart TD
     Client[("Client<br/>(curl / Swagger UI)")]
-    
+
     subgraph DockerHost["Docker Host"]
         subgraph Network["Bridge Network: practice1-network"]
-            API[["API Container<br/>practice1-api<br/>FastAPI :8000"]]
-            FFMPEG[["FFmpeg Container<br/>practice1-ffmpeg<br/>ffmpeg_worker.py :8080"]]
+            API[["API Container<br/>practice1-api<br/>FastAPI :8000 (uvicorn)<br/>user app (UID 1000)<br/>healthcheck GET /health<br/>1.5 GB · 2 CPU · 256 pids"]]
+            FFMPEG[["FFmpeg Container<br/>practice1-ffmpeg<br/>ffmpeg_worker.py :8080 (internal only)<br/>user app (UID 1000)<br/>healthcheck GET /health<br/>2 GB · 2 CPU · 512 pids"]]
         end
-        
+
         Volume[("Shared Volume<br/>shared_data<br/>mount: /data")]
     end
 
-    Client -->|HTTP :8000| API
-    API -->|HTTP :8080<br/>POST /resize, /chroma, /run| FFMPEG
+    Client -->|HTTP 127.0.0.1:8000| API
+    API -->|HTTP :8080<br/>POST /resize, /chroma,<br/>/encode/jpeg, /encode/jpeg2000, /metrics| FFMPEG
+    API -.->|starts after ffmpeg is healthy| FFMPEG
     API -->|Read/Write files| Volume
     FFMPEG -->|Read/Write files| Volume
-    
+
     style API fill:#e1f5fe,stroke:#01579b,stroke-width:2px
     style FFMPEG fill:#fff3e0,stroke:#e65100,stroke-width:2px
     style Volume fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
@@ -54,7 +55,8 @@ flowchart TD
 2. **API** processes request:
    - For `/color`, `/jpeg/encode`: pure Python (no FFmpeg needed)
    - For `/image/resize`, `/image/chroma`, `/battle`: saves input to `/data`, calls **FFmpeg Worker** via HTTP
-3. **FFmpeg Worker** executes FFmpeg commands on files in `/data`
+     (`/battle` uses `/encode/jpeg`, `/encode/jpeg2000` and `/metrics`; every battle names its files `battle_<uuid>_…`)
+3. **FFmpeg Worker** validates the file names and numbers, builds the FFmpeg command itself and runs it on files in `/data`
 4. **API** reads result from `/data`, returns to **Client**
 5. Temporary files cleaned up automatically after each request
 
@@ -64,10 +66,13 @@ flowchart TD
 
 ```
 .
+├── .github/workflows/tests.yml   # CI (bonus): compose build + pytest, coverage >= 70 %
 ├── app/                          # FastAPI application
 │   ├── __init__.py
-│   ├── main.py                   # App factory, router registration
+│   ├── main.py                   # App factory, router registration, body-size middleware
 │   ├── schemas.py                # Pydantic request/response models
+│   ├── limits.py                 # Upload / pixel / body limits, image-job slots (Ex 10)
+│   ├── errors.py                 # Generic client-facing errors (Ex 10)
 │   └── routers/                  # API endpoint modules
 │       ├── __init__.py
 │       ├── color.py              # POST /color/rgb-to-yuv
@@ -82,19 +87,30 @@ flowchart TD
 │   ├── mini_jpeg.py              # MiniJPEG, psnr
 │   ├── dwt.py                    # DWT, ffmpeg_metric
 │   └── ffmpeg_client.py          # FFmpegClient (HTTP client + local fallback)
-├── tests/                        # Test suite
+├── tests/                        # Test suite (192 tests)
 │   ├── test_s1.py                # 32 unit tests for services/ modules
-│   └── test_endpoints.py         # 41 API endpoint tests (TestClient)
+│   ├── test_endpoints.py         # 41 API endpoint tests (TestClient)
+│   └── test_security.py          # 119 regression tests for the Ex 10 attacks
+├── attacks/
+│   └── run_attacks.py            # Ex 10: runs all 32 attacks, prints the verdict table
+├── docs/
+│   ├── screenshots/              # Swagger UI, endpoint and coverage screenshots
+│   ├── image_sizes_*.txt         # Ex 9 / bonus `docker images` output
+│   ├── attacks_before.txt        # Ex 10 attack report before the fixes (+ _logs)
+│   └── attacks_after.txt         # Ex 10 attack report after the fixes
 ├── s1_scripts/                   # Legacy S1 exercise scripts (ex3–ex9)
-├── images/                       # Test images (amazonas.jpg, YUV files)
-├── docker-compose.yml            # Two-service orchestration
-├── Dockerfile                    # API container (python:3.11-slim-bookworm, non-root)
+├── images/                       # Test images (amazonas*.jpg; generated .yuv files are git-ignored)
+├── docker-compose.yml            # Two services, healthchecks, resource limits
+├── Dockerfile                    # API container (multi-stage, python:3.11-slim-bookworm, non-root)
 ├── Dockerfile.ffmpeg             # FFmpeg container (debian:bookworm-slim, non-root)
 ├── ffmpeg_worker.py              # HTTP worker for FFmpeg container
 ├── requirements.txt              # Pinned API + test dependencies (installed in the image)
 ├── requirements-s1.txt           # Extra deps for legacy S1 scripts only (matplotlib, humanize)
 ├── PROMPTS.md                    # Exercise prompts & verification logs
+├── AI_REVIEW.md                  # Ex 9: AI infrastructure review, image sizes
+├── AI_ATTACKS.md                 # Ex 10: attacks, fixes, commit links
 ├── .dockerignore
+├── .gitignore
 └── README.md                     # This file
 ```
 
@@ -142,7 +158,12 @@ docker compose run --rm api pytest tests/test_s1.py -v
 
 # Run only API endpoint tests
 docker compose run --rm api pytest tests/test_endpoints.py -v
+
+# Run only the security regression tests (Ex 10)
+docker compose run --rm api pytest tests/test_security.py -v
 ```
+
+Current result: **192 passed, total coverage 88 %** (`--cov=app --cov=services`).
 
 ### 4. Stop and Clean Up
 
@@ -283,7 +304,8 @@ pip install -r requirements.txt
 # The legacy S1 scripts (s1_scripts/, exercise2.py) also need matplotlib and humanize:
 pip install -r requirements.txt -r requirements-s1.txt
 
-# Run API locally (requires ffmpeg in PATH for /battle, /resize, /chroma)
+# Run API locally. Without FFMPEG_SERVICE_URL, /image/resize and /image/chroma
+# use the Pillow fallbacks and /battle returns 503.
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 # Run tests
@@ -295,7 +317,8 @@ pytest tests/ --cov=app --cov=services --cov-report=term-missing -v
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FFMPEG_SERVICE_URL` | (unset) | URL of FFmpeg worker (e.g., `http://ffmpeg:8080`) |
-| `SHARED_DATA_DIR` | `/data` | Shared volume mount path |
+| `SHARED_DATA_DIR` | `/data` | Shared volume mount path (api and worker) |
+| `WORKER_LOG_LEVEL` | `INFO` | Worker log level; `DEBUG` also logs the `/health` polls |
 
 When `FFMPEG_SERVICE_URL` is unset, `/image/resize` and `/image/chroma` use local Pillow/ColorTranslator fallbacks. `/battle` returns 503.
 
@@ -311,8 +334,50 @@ When `FFMPEG_SERVICE_URL` is unset, `/image/resize` and `/image/chroma` use loca
 | 4 | Four Endpoints (color, resize, chroma, jpeg) | ✅ |
 | 5 | Docker Compose (API + FFmpeg) | ✅ |
 | 6 | POST /battle (JPEG vs JPEG2000) | ✅ |
-| 7 | Tests & Coverage (73 tests, 72% coverage) | ✅ |
+| 7 | Tests & Coverage (now 192 tests, 88% coverage) | ✅ |
 | 8 | README + Architecture Diagram | ✅ |
+| 9 | AI infrastructure review ([AI_REVIEW.md](AI_REVIEW.md)): pinned versions, non-root, healthchecks, API 721 → 584 MB | ✅ |
+| 10 | AI as attacker ([AI_ATTACKS.md](AI_ATTACKS.md)): 32 attacks, 19 worked + 3 partly → 29 blocked, 1 accepted risk | ✅ |
+| Bonus | CI workflow (`.github/workflows/tests.yml`) + multi-stage API image 584 → 457 MB | ✅ |
+
+---
+
+## Security hardening (Exercise 10)
+
+All 32 attacks from [AI_ATTACKS.md](AI_ATTACKS.md) were run for real with
+`attacks/run_attacks.py` (report before: [docs/attacks_before.txt](docs/attacks_before.txt),
+after: [docs/attacks_after.txt](docs/attacks_after.txt)). Before the fixes, 19
+worked and 3 partly worked; afterwards 29 are blocked and 1 is an accepted risk.
+Each fix has regression tests in `tests/test_security.py`.
+
+| Area | What changed |
+|---|---|
+| FFmpeg worker | Generic `/run` removed: only `/resize`, `/chroma`, `/encode/jpeg`, `/encode/jpeg2000`, `/metrics` with validated numbers. The worker builds every command line itself (`-protocol_whitelist file`, `-max_pixels 25000000`, one output frame, max 50 MB). |
+| Paths | All file names must be plain names inside `SHARED_DATA_DIR` (`safe_path()`): no absolute paths, `..` or symlink escapes. |
+| Worker robustness | `ThreadingHTTPServer`, 10 s socket timeout (slowloris), `Content-Length` ≤ 64 KiB, 400 JSON for malformed bodies, 30 s ffmpeg timeout, at most 4 ffmpeg processes. |
+| Uploads | Max 20 MB per upload (413, checked before reading), max 25 MP per image (Pillow bomb warning = error), images smaller than 8×8 → 400 on `/jpeg/encode`. |
+| JSON | `/color/rgb-to-yuv` accepts max 10,000 pixels and 512 KB bodies. |
+| Event loop | CPU-heavy routes run in the threadpool, max 4 image jobs at once (503 when busy); `/jpeg/encode` capped at 1 MP (pure-Python codec). |
+| Battle | Each battle uses its own `battle_<uuid>_…` files and deletes only those (no race between parallel battles). |
+| Errors | Generic client messages; details (ffmpeg stderr, paths) only in `docker compose logs`. |
+| Compose | `mem_limit`, `cpus`, `pids_limit` on both services. |
+
+Accepted risks: no authentication between API and worker (internal network
+only, fixed operations), `shell=True` in two legacy service helpers only used
+by `s1_scripts/`. Details and known limitations: [AI_ATTACKS.md](AI_ATTACKS.md).
+
+---
+
+## Screenshots
+
+| | |
+|---|---|
+| Ex 1: Swagger UI at `/docs` | ![Swagger UI](docs/screenshots/ex1_docs.png) |
+| Ex 4: `POST /color/rgb-to-yuv` | ![rgb-to-yuv](docs/screenshots/ex4_color.png) |
+| Ex 4: `POST /image/resize` | ![resize](docs/screenshots/ex4_resize.png) |
+| Ex 4: `POST /image/chroma` | ![chroma](docs/screenshots/ex4_chroma.png) |
+| Ex 4: `POST /jpeg/encode` | ![jpeg encode](docs/screenshots/ex4_jpeg_encode.png) |
+| Ex 7: pytest coverage in Docker | ![coverage](docs/screenshots/ex7_coverage.png) |
 
 ---
 

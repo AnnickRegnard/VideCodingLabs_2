@@ -62,9 +62,7 @@ and then entered on the google chrome browser and browsed http://localhost:8000/
 <!-- Log any manual fixes needed here -->
 
 ### Verification Output
-```bash
-# Paste `ffmpeg -version` output here after running the container
-```
+```text
 PS C:\Users\nilmo\Desktop\4t-Curs-UPF\1r-Trimestre\Sistemes-de-Codificació\Seminaris\VideoCoding_Labs2\VideCodingLabs_2> docker run --rm practice1-ffmpeg -version                    
 ffmpeg version 5.1.9-0+deb12u1 Copyright (c) 2000-2026 the FFmpeg developers
 built with gcc 12 (Debian 12.2.0-14+deb12u1)
@@ -77,6 +75,7 @@ libavfilter     8. 44.100 /  8. 44.100
 libswscale      6.  7.100 /  6.  7.100
 libswresample   4.  7.100 /  4.  7.100
 libpostproc    56.  6.100 / 56.  6.100
+```
 
 
 
@@ -181,6 +180,11 @@ tests/test_s1.py::test_full_pipeline_mini_jpeg PASSED
 
 ### Verification Notes
 <!-- Add verification results here -->
+Re-verified at the final hand-in (2026-12-05) on a clean `docker compose down -v && docker compose up --build -d`, README examples run exactly as written:
+- `POST /color/rgb-to-yuv` `{"pixels": [{"r": 255, "g": 128, "b": 0}]}` → 200 `{"pixels":[{"y":146,"u":53,"v":193}]}`
+- `POST /image/resize?scale=2` / `?scale=4` with `amazonas.jpg` → 200 PNG 1168×753 / 584×376
+- `POST /image/chroma?subsampling=4:2:0|4:2:2|4:4:4` → 200 PNG (all three identical through the worker: known limitation, see AI_ATTACKS.md)
+- `POST /jpeg/encode?quality_factor=50|90|10` with `amazonas_1_2.jpg` → 200, PSNR 32.82 / 40.2 / 27.31 dB
 
 
 ## Exercise 5: Docker Compose
@@ -280,6 +284,11 @@ Task:
 
 ### Verification Notes
 <!-- Add verification results here -->
+Re-verified at the final hand-in (2026-12-05), clean stack, README examples as written:
+- `POST /battle?target_size_bytes=5000` with `amazonas.jpg` → 200 in ~27 s: JPEG 235374 B (q 31, PSNR 29.94, SSIM 0.7777), JPEG2000 4012 B (level 1315, PSNR 18.35, SSIM 0.304), winner `jpeg`
+- `POST /battle?target_size_bytes=20000` → 200: JPEG2000 16220 B, winner `jpeg`
+- With `amazonas_1_8.jpg`, target 5000: JPEG 4832 B q 8 PSNR 35.55, JPEG2000 5342 B level 6, winner `jpeg` (unchanged through all Ex 10 fixes)
+- `/data` empty after the requests. (Since Ex 10 the worker uses `/encode/jpeg`, `/encode/jpeg2000`, `/metrics` instead of `/run`.)
 
 
 ## Exercise 7: Tests & Coverage
@@ -754,3 +763,51 @@ Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/enco
 - Created `docs/screenshots/.gitkeep` for the required screenshots.
 - Added empty Exercise 9 and Exercise 10 sections.
 - Ran `docker compose run --rm --build api pytest --cov=app --cov=services`: **73 passed, total coverage 72%** (≥ 70%).
+
+### Final Check Prompt
+> Final hand-in check. Audit the repo against this checklist and fix what's missing (except anything that must be hand-written by me — just list those):
+> - Ex1: /health + Dockerfile; screenshot of /docs in docs/screenshots/
+> - Ex2: Dockerfile.ffmpeg + `ffmpeg -version` output in PROMPTS.md
+> - Ex3: app/ services/ tests/ structure, S1 tests passing
+> - Ex4: 4 endpoints + screenshots in docs/screenshots/
+> - Ex5: compose working + hand-written justification paragraph VISIBLE (not in a comment)
+> - Ex6: /battle + prompts in PROMPTS.md
+> - Ex7: tests run with `docker compose run api pytest`, coverage ≥ 70% (paste the current figure), screenshot, one wrong AI test documented
+> - Ex8: README a mate can follow from scratch; Mermaid diagram matches the CURRENT code (re-check after ex9/ex10 changes: non-root user, healthchecks, worker endpoints that were removed or changed)
+> - Ex9: AI_REVIEW.md with before/after sizes
+> - Ex10: AI_ATTACKS.md with working commit links
+> - PROMPTS.md has every exercise with prompts, verification and manual fixes
+>
+> Then update README.md: the repository structure tree (AI_REVIEW.md, AI_ATTACKS.md, attacks/, docs/, .github/), the exercise status table (9, 10, bonus), the test count and coverage, a "Security hardening" section summarising the ex10 fixes, and embed the screenshots. Update .gitignore (coverage files, *.yuv, attack temp files) and .dockerignore (docs/, attacks/, *.md except what's needed). Finally run a clean test: `docker compose down -v && docker compose up --build -d`, curl every endpoint from the README examples exactly as written, run pytest in Docker, and report anything that fails.
+
+Answers to the two questions asked during this check: screenshots → "I'll take them myself"; bonus → the prompt in the "Bonus" section below.
+
+### Final Check Results (2026-12-05)
+- Clean run: `docker compose down -v && docker compose up --build -d` → both containers `Up (healthy)`, API on `127.0.0.1:8000`, both run as UID 1000.
+- All 13 README curl examples run exactly as written (code blocks copied verbatim into a script): **13/13 HTTP 200**, responses identical to the README.
+- `docker compose run --rm api pytest --cov=app --cov=services` → **192 passed, total coverage 88 %**; `tests/test_s1.py` alone: 32 passed.
+- `docker run --rm videcodinglabs_2-ffmpeg -version` → ffmpeg 5.1.9, `libopenjpeg` encoder present.
+- All 15 commit links in AI_ATTACKS.md / AI_REVIEW.md point to existing commits (pushed up to `4cbfee8`).
+- README: Mermaid diagram updated to the current code (worker endpoints `/resize`, `/chroma`, `/encode/jpeg`, `/encode/jpeg2000`, `/metrics`; `/run` gone; non-root; healthchecks and start order; `127.0.0.1:8000`; resource limits), repo tree, status table (Ex 9, Ex 10, Bonus), test numbers, "Security hardening" section, screenshot table.
+- Ex 8 note: the Ex 8 verification notes say all curl examples were tested, but the battle examples returned 422 and `scale=4` ran as 2 (form fields instead of query parameters); fixed in Ex 10 Prompt 6.
+- Ex 2: the pasted `ffmpeg -version` output was moved inside its code block (content unchanged).
+- `.gitignore`: added the PNGs the README examples write into the repo root. `.dockerignore`: added `attacks/` and `.github/` (`docs/` and `*.md` were already excluded; no Markdown file is needed in an image).
+- Still to do by hand: the screenshots (`docs/screenshots/ex1_docs.png`, `ex4_color.png`, `ex4_resize.png`, `ex4_chroma.png`, `ex4_jpeg_encode.png`, `ex7_coverage.png`) and the empty "Manual Fixes" sections (Ex 2, 4, 5, 9, 10, Bonus).
+
+---
+
+## Bonus
+
+### Prompt Used
+> This is the prompt for the bonus, do it if it takes max. 5 min. And finish the previous prompt if you haven't already. Here is the prompt for the bonus: Bonus challenges:1. Add .github/workflows/tests.yml: on every push and pull request, build with docker compose and run `docker compose run --rm api pytest --cov=app --cov=services --cov-fail-under=70`. Keep it simple and commented.2. Smallest API image: propose a multi-stage Dockerfile (builder installs wheels, runtime copies only site-packages + app code, non-root) that still passes ALL tests. Measure the size with `docker images`. If it's smaller and tests pass, keep it and add the numbers to AI_REVIEW.md under "Bonus: smallest image". If not, tell me and revert.Log these prompts in PROMPTS.md under a "## Bonus" section.
+
+### Verification Steps
+- [x] `.github/workflows/tests.yml`: on push and pull request, `docker compose build` then `docker compose run --rm api pytest --cov=app --cov=services --cov-fail-under=70`; the same command passes locally (192 passed, 88 %). The workflow itself runs on GitHub after the next push.
+- [x] Multi-stage `Dockerfile` built, `docker images` measured, full test suite and all README examples run against it, `id` = 1000.
+
+### Manual Fixes
+<!-- Log any manual fixes needed here -->
+
+### Verification Notes
+- API image: 584 MB (single stage, after Ex 9) → **457 MB** multi-stage (−21.7 %); raw output in `docs/image_sizes_bonus.txt`. Kept, numbers in AI_REVIEW.md → "Bonus: smallest image".
+- The saving comes from not copying build leftovers, `--no-compile`, and deleting the self-test folders that numpy/scipy ship inside `site-packages`. Our own `tests/` stay in the image, so `docker compose run api pytest` still works.

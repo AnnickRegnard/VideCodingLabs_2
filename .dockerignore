@@ -42,6 +42,9 @@ docs/
 s1_scripts/
 *.md
 requirements-s1.txt
+# Ex 10 attack script and bonus CI config: never needed inside an image
+attacks/
+.github/
 .pytest_cache/
 .coverage
 .coverage.*

@@ -227,3 +227,8 @@ __marimo__/
 attack/
 attacks/tmp/
 attacks/output/
+
+# Output files written by the README curl examples when run from the repo root
+/resized.png
+/resized_4x.png
+/chroma_*.png
