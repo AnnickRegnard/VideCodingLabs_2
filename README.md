@@ -88,10 +88,11 @@ flowchart TD
 ├── s1_scripts/                   # Legacy S1 exercise scripts (ex3–ex9)
 ├── images/                       # Test images (amazonas.jpg, YUV files)
 ├── docker-compose.yml            # Two-service orchestration
-├── Dockerfile                    # API container (python:3.11-slim)
-├── Dockerfile.ffmpeg             # FFmpeg container (debian:bookworm-slim)
+├── Dockerfile                    # API container (python:3.11-slim-bookworm, non-root)
+├── Dockerfile.ffmpeg             # FFmpeg container (debian:bookworm-slim, non-root)
 ├── ffmpeg_worker.py              # HTTP worker for FFmpeg container
-├── requirements.txt              # Python dependencies
+├── requirements.txt              # Pinned API + test dependencies (installed in the image)
+├── requirements-s1.txt           # Extra deps for legacy S1 scripts only (matplotlib, humanize)
 ├── PROMPTS.md                    # Exercise prompts & verification logs
 ├── .dockerignore
 └── README.md                     # This file
@@ -122,8 +123,8 @@ docker compose ps
 Expected output:
 ```
 NAME                IMAGE                    STATUS          PORTS
-practice1-api       videcodinglabs_2-api     Up (healthy)    0.0.0.0:8000->8000/tcp
-practice1-ffmpeg    videcodinglabs_2-ffmpeg  Up              8080/tcp
+practice1-api       videcodinglabs_2-api     Up (healthy)    127.0.0.1:8000->8000/tcp
+practice1-ffmpeg    videcodinglabs_2-ffmpeg  Up (healthy)    8080/tcp
 ```
 
 ### 2. Access Swagger UI
@@ -267,8 +268,11 @@ curl -X POST http://localhost:8000/battle \
 ### Local Development (without Docker)
 
 ```bash
-# Install dependencies
+# Install API + test dependencies (enough for the API and the test suite)
 pip install -r requirements.txt
+
+# The legacy S1 scripts (s1_scripts/, exercise2.py) also need matplotlib and humanize:
+pip install -r requirements.txt -r requirements-s1.txt
 
 # Run API locally (requires ffmpeg in PATH for /battle, /resize, /chroma)
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload

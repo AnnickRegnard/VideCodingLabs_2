@@ -497,16 +497,95 @@ def test_battle_without_ffmpeg_service(test_image_file, monkeypatch):
 ## Exercise 9: AI Infrastructure Review
 
 ### Prompt Used
-<!-- Paste the exact prompt(s) used for Exercise 9 here -->
+
+**Prompt 1: measure and review (no edits)**
+
+> Exercise 9: AI review of our infrastructure. Step 1: measure and review, NO edits yet.
+>
+> 1. Run `docker compose build` and then `docker images` and record the exact sizes of the API and FFmpeg images as the BEFORE baseline. Save the raw output to docs/image_sizes_before.txt.
+> 2. Act as a strict DevOps reviewer and review Dockerfile, Dockerfile.ffmpeg, docker-compose.yml, .dockerignore and requirements.txt. Cover at least: image size (base image, unneeded packages like matplotlib/humanize at runtime, test deps in the prod image), running as root, layer caching / COPY order, secrets and env vars, healthchecks, pinned versions, restart policies, exposed ports, the FFmpeg worker /run endpoint, the deprecated `version:` key in compose.
+> 3. Output a numbered table: # | file | suggestion | why | estimated impact | risk of breaking something. Be honest about risks. For example, tests must still run with `docker compose run api pytest`, so removing pytest or tests/ from the image would break exercise 7. Alpine + numpy/scipy means musl and source builds.
+>
+> Don't modify any file. I will decide which suggestions to accept.
+
+**Prompt 2: decisions and implementation**
+
+> Here are my decisions on your review. Log both this prompt and the previous review prompt verbatim in PROMPTS.md → Exercise 9 → Prompt Used.
+>
+> ACCEPTED:
+> - #1 Alpine for the FFmpeg image — CONDITIONAL. Accept only if `ffmpeg -encoders | grep openjpeg` shows the encoder and /battle still works end to end in compose. If either fails, revert it and record it as rejected with that evidence. I accept that battle numbers will differ slightly from Ex 6, so update the README example output with the new real values.
+> - #2 Drop the explicit libopenjp2-7 (only if we stay on Debian; irrelevant if #1 succeeds).
+> - #3 Move matplotlib and humanize to requirements-s1.txt. The API and tests never import them, so they are ~79 MB of dead weight. Update the README "Local development" section to say the S1 scripts need `pip install -r requirements.txt -r requirements-s1.txt`.
+> - #4 Plain uvicorn instead of uvicorn[standard]. The extras only help high-concurrency I/O workloads; our API is CPU-bound and single-user.
+> - #7 Non-root user with the SAME UID (1000) in both images, /data owned by that user inside both images. Tell me to run `docker compose down -v` first because the existing volume is root-owned.
+> - #10 Remove `version: "3.8"`.
+> - #11 Healthchecks with Python urllib for both services + `depends_on: ffmpeg: condition: service_healthy`. The README already promises "Up (healthy)", so the docs are currently wrong.
+> - #12 Publish the API as 127.0.0.1:8000:8000. An unauthenticated service shouldn't be reachable from the whole LAN.
+> - #13 Pin Python package versions (from pip freeze of the current image, only the direct dependencies in requirements.txt / requirements-s1.txt) and pin base image tags (python:3.11-slim-bookworm, and an explicit alpine version if #1 goes ahead). No sha256 digests. Builds must be reproducible when the teacher grades this.
+> - #14 Delete the commented-out apt block in the Dockerfile.
+> - #15 Extend .dockerignore.
+> - #16 Make ffmpeg_worker.py read SHARED_DATA_DIR (default /data) so both containers use the same setting.
+>
+> REJECTED:
+> - #5 Multi-stage test/runtime split. It saves only ~17 MB (~2%) and breaks the exact command the exercise 7 statement requires (`docker compose run api pytest`). The gain doesn't justify the risk.
+> - #6 Alpine for the API image. numpy/scipy/PyWavelets/Pillow on musl means source builds or fragile wheels, slower builds and possibly different numerical results. python:3.11-slim is already a reasonable base.
+> - #18 Making the worker the default ENTRYPOINT. It would break the documented Ex 2 check (`docker run --rm practice1-ffmpeg -version`).
+>
+> NO CHANGE NEEDED (agree with you): #17 restart policy.
+>
+> DEFERRED TO EXERCISE 10 (not fixed now, on purpose):
+> - #8 Locking down the worker /run endpoint, path handling and filter injection.
+> - #9 ThreadingHTTPServer + Content-Length cap.
+> These are vulnerabilities, not infrastructure tuning. In Exercise 10 we will first demonstrate each attack for real, then fix it in its own commit with a regression test, as the exercise requires. Record them in AI_REVIEW.md as "Deferred to Ex 10" with a link to AI_ATTACKS.md.
+>
+> Then:
+> 1. Apply the accepted changes, with short comments in the Dockerfiles/compose explaining each.
+> 2. `docker compose down -v && docker compose up --build -d`, check `docker compose ps` shows both services (healthy), and `docker compose exec api id -u` and `docker compose exec ffmpeg id -u` both return 1000.
+> 3. Manually test all endpoints in compose with a small image: /health, /color/rgb-to-yuv, /image/resize, /image/chroma (4:2:0), /jpeg/encode, /battle. Confirm resize and battle really go through the FFmpeg worker (check the worker logs), not the Pillow fallback.
+> 4. `docker compose run --rm api pytest --cov=app --cov=services`: all tests pass, coverage ≥ 70%.
+> 5. `docker images` → docs/image_sizes_after.txt.
+> 6. Write AI_REVIEW.md: intro (which AI, what was reviewed, how), before/after size table (MB and %), the full table suggestion → accepted / rejected / deferred / no change → why (use MY reasons above, don't rewrite them), and the verification commands with results.
+> 7. Fill in Exercise 9 in PROMPTS.md (Verification Steps + Verification Notes with the real results; leave Manual Fixes for me).
+> 8. Show me `git status` and propose one commit per logical change (e.g. requirements split, Dockerfile.ffmpeg, non-root, compose healthchecks/ports, docs). Wait for my OK before committing.
+
+**Prompt 3: commit approval and notes for the record**
+
+> OK to all 7 commits in that order. Yes, remove the alpine test images with docker rmi.
+>
+> Notes for the record:
+> - Leave #16's remaining limitation (hard-coded /data in services/ffmpeg_client.py) as documented. We'll touch that code in Ex 10 anyway.
+> - The missing worker logging: don't add it now. In Ex 10 we will modify ffmpeg_worker.py, and I want proper request logging (method, path, ffmpeg command, return code) added there, because we need it as evidence for the attacks.
+> - The README "Expected output" update is fine. Mention it in the Ex 9 Verification Notes in PROMPTS.md.
+>
+> After committing, show me `git log --oneline -10`. I'll push myself.
 
 ### Verification Steps
-<!-- Checklist of what was verified -->
+- [x] BEFORE baseline: `docker compose build && docker images` → `docs/image_sizes_before.txt`
+- [x] AI review table produced (18 suggestions); every suggestion accepted / rejected / deferred / no change by us
+- [x] #1 condition checked: `ffmpeg -encoders | grep openjpeg` on `alpine:3.25`
+- [x] `docker compose down -v && docker compose up --build -d`
+- [x] `docker compose ps` shows both services `(healthy)`, API published on `127.0.0.1:8000`
+- [x] `docker compose exec api id -u` and `docker compose exec ffmpeg id -u` return `1000`
+- [x] Manual test of `/health`, `/color/rgb-to-yuv`, `/image/resize`, `/image/chroma` (4:2:0), `/jpeg/encode`, `/battle` in compose
+- [x] Resize, chroma and battle proven to run in the FFmpeg worker, not the Pillow fallback
+- [x] `docker compose run --rm api pytest --cov=app --cov=services`: all pass, coverage ≥ 70%
+- [x] AFTER sizes: `docker images` → `docs/image_sizes_after.txt`
+- [x] `AI_REVIEW.md` written
 
 ### Manual Fixes
 <!-- Log any manual fixes needed here -->
 
 ### Verification Notes
-<!-- Add verification results here -->
+- **#1 Alpine for FFmpeg: rejected, with evidence.** `alpine:3.25` ships ffmpeg 9.1 with only the native `jpeg2000` encoder. `ffmpeg -encoders | grep -i openjpeg` returns nothing, and `-c:v libopenjpeg` fails with `Unknown encoder 'libopenjpeg'` (exit 8). The Debian image lists `libopenjpeg` and the same command exits 0. It was never applied, so nothing had to be reverted. The README battle example was not changed (that was tied to #1). The first Alpine attempt failed on network errors (`apk` I/O / DNS) and was simply retried.
+- **Base image:** unpinned `python:3.11-slim` had already moved to Debian 13 "trixie"; it is now pinned to `python:3.11-slim-bookworm` (Debian 12), as decided.
+- **Health / ports:** `practice1-api … Up (healthy) 127.0.0.1:8000->8000/tcp`, `practice1-ffmpeg … Up (healthy) 8080/tcp`. **README "Expected output" updated** (not part of the original decision list, approved afterwards): the `docker compose ps` example in the Quickstart said `0.0.0.0:8000->8000/tcp` and showed ffmpeg as plain `Up`. After #11/#12 that was wrong, so it now shows the real output: both services `Up (healthy)`, API on `127.0.0.1:8000->8000/tcp`.
+- **Non-root:** both `id -u` → `1000`; `/data` owned by `1000:1000`; after all requests `/data` is empty, so cleanup works across the two containers.
+- **Endpoints (image `images/amazonas_1_8.jpg`):** all 200. `/jpeg/encode` (QF 50) → 4473 RLE pairs, PSNR 32.19. `/battle` (target 5000 B) → JPEG 4832 B / PSNR 35.55 / SSIM 0.9422 vs JPEG2000 5342 B / PSNR 30.05 / SSIM 0.8571, winner `jpeg`.
+- **Worker really used:** the worker suppresses its request logs (`log_message` → `pass`), so `docker compose logs ffmpeg` is empty and could not be used as proof. Instead: the `/image/resize` and `/image/chroma` outputs are **pixel-identical** to calling the worker directly and differ from the Pillow/local fallback (max pixel diff 7 and 46). During `/battle`, `docker compose top ffmpeg` showed its `ffmpeg -q:v …` and `-c:v libopenjpeg …` processes running inside `practice1-ffmpeg`.
+- **Tests:** 73 passed, total coverage 72%, run as UID 1000.
+- **Sizes:** API 721 → 584 MB (−19.0%), FFmpeg 809 → 809 MB (0%), total −137 MB (−9.0%).
+- **Limitation:** `services/ffmpeg_client.py` still hard-codes `/data/...` in the `/run` arguments for `/battle`, so #16 only fully helps `/resize` and `/chroma`. Left as documented on purpose; that code is changed in Ex 10.
+- **Worker request logging:** not added in Ex 9 on purpose. It will be added in Ex 10 (method, path, ffmpeg command, return code) as evidence for the attacks.
 
 
 ## Exercise 10: AI as Attacker
