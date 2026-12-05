@@ -4,9 +4,14 @@
 Runs on port 8080 inside the ffmpeg container, executes FFmpeg commands
 on files in the shared /data volume.
 """
+import functools
 import json
+import logging
+import shlex
 import subprocess
+import sys
 import tempfile
+import time
 import os
 import shutil
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -17,10 +22,55 @@ import threading
 # containers use the same setting (Ex 9, #16). Defaults to /data.
 DATA_DIR = os.environ.get("SHARED_DATA_DIR", "/data")
 
+# Request logging to stdout so `docker compose logs ffmpeg` keeps evidence of
+# every request and ffmpeg command (Ex 10). /health is logged at DEBUG because
+# the API and the healthcheck poll it constantly; set WORKER_LOG_LEVEL=DEBUG
+# to see those too.
+logging.basicConfig(
+    stream=sys.stdout,
+    level=os.environ.get("WORKER_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+logger = logging.getLogger("ffmpeg_worker")
+
+
+def _logged(handler_method):
+    """Log client IP, method, path, HTTP status and duration of a request.
+
+    Wraps do_GET/do_POST without changing what they do: exceptions are
+    logged and then re-raised, so error behaviour stays exactly the same.
+    """
+    @functools.wraps(handler_method)
+    def wrapper(self):
+        start = time.monotonic()
+        self._status = None
+        error = None
+        try:
+            return handler_method(self)
+        except Exception as exc:
+            error = exc
+            raise
+        finally:
+            duration_ms = (time.monotonic() - start) * 1000
+            path_only = urlparse(self.path).path
+            level = logging.DEBUG if path_only == "/health" else logging.INFO
+            logger.log(
+                level,
+                "request client=%s method=%s path=%r status=%s duration_ms=%.1f%s",
+                self.client_address[0],
+                self.command,
+                self.path,
+                self._status if self._status is not None else "-",
+                duration_ms,
+                f" exception={type(error).__name__}: {error}" if error else "",
+            )
+    return wrapper
+
 
 class FFmpegHandler(BaseHTTPRequestHandler):
     """HTTP request handler for FFmpeg operations."""
 
+    @_logged
     def do_GET(self):
         """Handle GET requests (health check)."""
         parsed = urlparse(self.path)
@@ -31,6 +81,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
+    @_logged
     def do_POST(self):
         """Handle POST requests for FFmpeg operations."""
         parsed = urlparse(self.path)
@@ -144,6 +195,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
     def _run_ffmpeg(self, cmd):
         """Run ffmpeg command and return result dict."""
+        # Log the exact command, its return code and duration (Ex 10).
+        # shlex.join quotes each argument so the log line is unambiguous.
+        start = time.monotonic()
+        command_str = shlex.join(str(part) for part in cmd)
         try:
             result = subprocess.run(
                 cmd,
@@ -151,6 +206,11 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 text=True,
                 timeout=60,
                 cwd=DATA_DIR
+            )
+            logger.info(
+                "ffmpeg client=%s returncode=%s duration_ms=%.1f command=%s",
+                self.client_address[0], result.returncode,
+                (time.monotonic() - start) * 1000, command_str,
             )
             return {
                 "success": result.returncode == 0,
@@ -160,12 +220,22 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                 "command": " ".join(cmd)
             }
         except subprocess.TimeoutExpired:
+            logger.warning(
+                "ffmpeg client=%s returncode=TIMEOUT duration_ms=%.1f command=%s",
+                self.client_address[0], (time.monotonic() - start) * 1000,
+                command_str,
+            )
             return {
                 "success": False,
                 "error": "FFmpeg timeout (60s)",
                 "command": " ".join(cmd)
             }
         except Exception as e:
+            logger.warning(
+                "ffmpeg client=%s returncode=ERROR duration_ms=%.1f error=%s: %s command=%s",
+                self.client_address[0], (time.monotonic() - start) * 1000,
+                type(e).__name__, e, command_str,
+            )
             return {
                 "success": False,
                 "error": str(e),
@@ -174,6 +244,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data, status=200):
         """Send JSON response."""
+        self._status = status  # remembered for the request log line (Ex 10)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -184,14 +255,14 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         self._send_json({"success": False, "error": message}, status)
 
     def log_message(self, format, *args):
-        """Suppress default log messages."""
+        """Suppress http.server's default stderr lines (replaced by _logged)."""
         pass
 
 
 def run_server():
     """Run the HTTP server."""
     server = HTTPServer(("0.0.0.0", 8080), FFmpegHandler)
-    print("FFmpeg HTTP worker starting on port 8080...")
+    logger.info("FFmpeg HTTP worker starting on port 8080 (data dir %s)", DATA_DIR)
     server.serve_forever()
 
 
