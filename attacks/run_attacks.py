@@ -73,6 +73,7 @@ PREFIX = "ex10_"                       # every file we create in /data or /tmp
 # (measured: 3000x3000 grayscale PNG -> ~1106 MB extra peak RSS).
 BYTES_PER_PIXEL_JPEG_PATH = 129
 PILLOW_BOMB_ERROR_PIXELS = 178_956_970  # 2 * Image.MAX_IMAGE_PIXELS
+API_MAX_IMAGE_PIXELS = 25_000_000       # app/limits.py after the Ex 10 fixes (group E)
 MEMORY_ABORT_FRACTION = 0.70            # restart API if it uses > 70% of the VM
 BOMB_TARGET_FRACTION = 0.35             # size bomb to peak at ~35% of the VM
 
@@ -1161,7 +1162,8 @@ def attack_1():
     mem.stop()
     os.remove(path)
     res.status, res.seconds = status, secs
-    res.add(f"200 MB of random bytes accepted and read; body: "
+    res.add(("200 MB of random bytes accepted and read" if status != 413
+             else "200 MB upload refused with 413") + "; body: "
             f"{snip(r.text if r is not None else '', 120)}")
     res.add(mem.text())
     res.add(health.summary())
@@ -1255,16 +1257,33 @@ def attack_3():
     vm = info["MemTotal"]
     side = int(math.sqrt(BOMB_TARGET_FRACTION * vm / BYTES_PER_PIXEL_JPEG_PATH))
     side = min(side, 13000)
+    res.add(f"Docker VM memory {vm / 2**30:.2f} GiB -> bomb {side}x{side} "
+            f"({side * side / 1e6:.0f} Mpx, under Pillow's "
+            f"{PILLOW_BOMB_ERROR_PIXELS / 1e6:.0f} Mpx error limit)")
+    res.add(f"the planned 13000x13000 would need ~{13000 ** 2 * BYTES_PER_PIXEL_JPEG_PATH / 2**30:.0f} "
+            f"GiB on /jpeg/encode: more than the whole VM, so it was NOT sent")
+    # After the fixes: is a bomb just OVER the API's pixel limit refused before
+    # it is decoded? (header-only PNG, so it costs nothing if it is refused)
+    over_side = math.isqrt(API_MAX_IMAGE_PIXELS) + 1
+    over = png_header_only(over_side, over_side)
+    over_status, over_secs, over_r = api_upload("/image/resize", over, "over.png",
+                                                params={"scale": 2}, timeout=30)
+    # refused by the size check, not just "Invalid image" for the truncated data
+    over_refused = (over_status in (400, 413) and over_r is not None
+                    and "too large" in over_r.text.lower())
+    res.add(f"{over_side}x{over_side} ({over_side ** 2 / 1e6:.2f} Mpx, just over "
+            f"{API_MAX_IMAGE_PIXELS / 1e6:.0f} Mpx) on /image/resize: HTTP {over_status} in "
+            f"{over_secs:.1f}s {snip(over_r.text if over_r is not None else '', 100)}")
+    if side * side > API_MAX_IMAGE_PIXELS and over_refused:
+        side = math.isqrt(API_MAX_IMAGE_PIXELS)
+        res.add(f"bomb resized to {side}x{side}, just under the API limit")
     path = os.path.join(TMP, "bomb.png")
     size = png_solid_streamed(path, side)
     with open(path, "rb") as fh:
         bomb = fh.read()
-    res.add(f"Docker VM memory {vm / 2**30:.2f} GiB -> bomb {side}x{side} "
-            f"({side * side / 1e6:.0f} Mpx, under Pillow's "
-            f"{PILLOW_BOMB_ERROR_PIXELS / 1e6:.0f} Mpx error limit), file {size / 1024:.0f} KB")
-    res.add(f"the planned 13000x13000 would need ~{13000 ** 2 * BYTES_PER_PIXEL_JPEG_PATH / 2**30:.0f} "
-            f"GiB on /jpeg/encode: more than the whole VM, so it was NOT sent")
-    worst_delta, statuses, total = 0.0, [], 0.0
+    res.add(f"bomb file: {side}x{side} PNG, {size / 1024:.0f} KB")
+
+    worst_delta, statuses, total = 0.0, [], over_secs
     for endpoint, params in (("/image/resize", {"scale": 2}),
                              ("/battle", {"target_size_bytes": 50000}),
                              ("/jpeg/encode", {"quality_factor": 50})):
@@ -1288,8 +1307,11 @@ def attack_3():
             res.add("  stopped here: memory reached the safety limit")
             break
     os.remove(path)
-    res.status, res.seconds = "/".join(map(str, statuses)), total
-    res.verdict = "WORKED" if worst_delta > 1000 else "PARTIAL"
+    res.status, res.seconds = "/".join(map(str, [over_status] + statuses)), total
+    # BLOCKED: over-limit images are refused and an image just under the
+    # limit costs less than 1 GB on every endpoint
+    res.verdict = ("WORKED" if worst_delta > 1000
+                   else "BLOCKED" if over_refused else "PARTIAL")
     report(res)
 
 

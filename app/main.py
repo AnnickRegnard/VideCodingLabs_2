@@ -4,6 +4,7 @@ This module creates the FastAPI app with all endpoints registered.
 """
 from fastapi import FastAPI
 
+from app.limits import BodySizeLimitMiddleware, MAX_REQUEST_BYTES
 # Import routers
 from app.routers import color, image, jpeg, battle
 
@@ -13,6 +14,9 @@ app = FastAPI(
     description="JPEG as a Service - Video Coding Practice 1",
     version="1.0.0"
 )
+
+# Refuse request bodies larger than an image upload may be (Ex 10, E)
+app.add_middleware(BodySizeLimitMiddleware, default=MAX_REQUEST_BYTES)
 
 # Register routers
 app.include_router(color.router)

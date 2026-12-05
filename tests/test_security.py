@@ -339,3 +339,114 @@ def test_ffmpeg_timeout_reported(worker, monkeypatch):
     # the slot is released again after a timeout
     assert ffmpeg_worker._ffmpeg_slots.acquire(timeout=0.1)
     ffmpeg_worker._ffmpeg_slots.release()
+
+
+# ============================================================
+# Group E: API upload size and pixel limits
+# (#1 200 MB upload, #3 decompression bomb, #8 image smaller than 8x8)
+# ============================================================
+
+import io                                    # noqa: E402  (grouped per section)
+import struct                                # noqa: E402
+import zlib                                  # noqa: E402
+
+from fastapi import HTTPException, UploadFile   # noqa: E402
+from fastapi.testclient import TestClient       # noqa: E402
+from PIL import Image                           # noqa: E402
+
+from app import limits                          # noqa: E402
+from app.main import app                        # noqa: E402
+
+api = TestClient(app)
+
+
+def _png_header_only(width, height):
+    """PNG that declares width x height but holds one row: a decompression bomb."""
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(b"\x00" * (width + 1))) + chunk(b"IEND", b""))
+
+
+def _png(width, height):
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (120, 60, 30)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+UPLOAD_ENDPOINTS = [("/image/resize", {"scale": 2}), ("/image/chroma", {}),
+                    ("/jpeg/encode", {}), ("/battle", {"target_size_bytes": 5000})]
+
+
+@pytest.mark.parametrize("endpoint,params", UPLOAD_ENDPOINTS)
+def test_upload_over_20_mb_is_413(endpoint, params):
+    """#1: a too-large upload is refused (from Content-Length, before parsing)."""
+    big = b"\x00" * (limits.MAX_REQUEST_BYTES + 1)
+    r = api.post(endpoint, params=params, files={"file": ("big.png", big, "image/png")})
+    assert r.status_code == 413
+
+
+def test_chunked_upload_over_limit_is_413():
+    """#1: a body without Content-Length is counted while it streams in."""
+    def body():
+        yield b"--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n"
+        chunk = b"\x00" * (1024 * 1024)
+        for _ in range(limits.MAX_REQUEST_BYTES // len(chunk) + 2):
+            yield chunk
+    r = api.post("/image/resize", content=body(),
+                 headers={"content-type": "multipart/form-data; boundary=x"})
+    assert r.status_code == 413
+
+
+def test_open_upload_image_checks_spooled_size():
+    """#1: the loader refuses a big file without reading it."""
+    upload = UploadFile(io.BytesIO(b"\x00" * 16), size=limits.MAX_UPLOAD_BYTES + 1)
+    with pytest.raises(HTTPException) as info:
+        limits.open_upload_image(upload)
+    assert info.value.status_code == 413
+
+
+@pytest.mark.parametrize("endpoint,params", UPLOAD_ENDPOINTS)
+@pytest.mark.parametrize("width,height", [(5001, 5000), (50000, 50000), (13000, 13000)])
+def test_decompression_bomb_refused(endpoint, params, width, height):
+    """#3: images over 25 MP are refused before any pixel is decoded."""
+    r = api.post(endpoint, params=params,
+                 files={"file": ("bomb.png", _png_header_only(width, height), "image/png")})
+    assert r.status_code == 400
+    assert "too large" in r.json()["detail"].lower()
+
+
+def test_pillow_limit_lowered_and_over_limit_refused():
+    """#3: Pillow's limit is lowered; anything that would only WARN is refused.
+
+    app/limits.py also turns DecompressionBombWarning into an error at import,
+    but pytest resets warning filters around collection, so the test checks
+    the behaviour: open_upload_image refuses every image above the limit
+    itself (the explicit width x height check).
+    """
+    assert Image.MAX_IMAGE_PIXELS == limits.MAX_IMAGE_PIXELS
+    one_over = _png_header_only(5001, 5000)          # 25,005,000 pixels
+    assert 5001 * 5000 > limits.MAX_IMAGE_PIXELS
+    with pytest.raises(HTTPException) as info:
+        limits.open_upload_image(UploadFile(io.BytesIO(one_over)))
+    assert info.value.status_code == 400
+
+
+def test_image_just_under_limit_still_opens():
+    img = limits.open_upload_image(UploadFile(io.BytesIO(_png_header_only(5000, 5000))))
+    assert img.size == (5000, 5000)
+
+
+@pytest.mark.parametrize("size", [(7, 7), (1, 1), (64, 7), (7, 64)])
+def test_jpeg_encode_tiny_image_is_400(size):
+    """#8: smaller than one 8x8 block -> 400, not 500."""
+    r = api.post("/jpeg/encode", files={"file": ("t.png", _png(*size), "image/png")})
+    assert r.status_code == 400
+    assert "8x8" in r.json()["detail"]
+
+
+def test_jpeg_encode_8x8_still_works():
+    r = api.post("/jpeg/encode", files={"file": ("t.png", _png(8, 8), "image/png")})
+    assert r.status_code == 200

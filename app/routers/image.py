@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from PIL import Image
 import numpy as np
 
+from app.limits import open_upload_image
 from app.schemas import ResizeRequest, ChromaRequest
 from services.color import ColorTranslator
 from services.ffmpeg_client import get_ffmpeg_client
@@ -20,12 +21,14 @@ router = APIRouter(prefix="/image", tags=["image"])
 def _load_image(file: UploadFile) -> np.ndarray:
     """Load uploaded file as RGB numpy array."""
     try:
-        contents = file.file.read()
-        img = Image.open(io.BytesIO(contents))
+        # Size and pixel limits checked before decoding (Ex 10, E)
+        img = open_upload_image(file)
         # Convert to RGB if needed
         if img.mode != "RGB":
             img = img.convert("RGB")
         return np.array(img)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
 

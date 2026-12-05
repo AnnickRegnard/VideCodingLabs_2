@@ -3,10 +3,9 @@
 Provides Mini-JPEG encoding using services/mini_jpeg.py.
 """
 from fastapi import APIRouter, UploadFile, File, Query, HTTPException
-from PIL import Image
-import io
 import numpy as np
 
+from app.limits import open_upload_image
 from app.schemas import JPEGEncodeRequest, JPEGEncodeResponse
 from services.color import ColorTranslator
 from services.mini_jpeg import MiniJPEG, psnr
@@ -17,8 +16,8 @@ router = APIRouter(prefix="/jpeg", tags=["jpeg"])
 def _load_image_grayscale(file: UploadFile) -> np.ndarray:
     """Load uploaded file as grayscale numpy array (Y channel)."""
     try:
-        contents = file.file.read()
-        img = Image.open(io.BytesIO(contents))
+        # Size and pixel limits checked before decoding (Ex 10, E)
+        img = open_upload_image(file)
         # Convert to RGB first if needed
         if img.mode != "RGB":
             img = img.convert("RGB")
@@ -30,6 +29,8 @@ def _load_image_grayscale(file: UploadFile) -> np.ndarray:
         y_channel = yuv[:, :, 0]
 
         return y_channel
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
 
@@ -63,6 +64,11 @@ async def jpeg_encode(
     """
     # Load as grayscale Y channel
     y_channel = _load_image_grayscale(file)
+
+    # The codec works on 8x8 blocks: smaller images are a client error (400),
+    # not an unhandled ValueError (500) (Ex 10, E)
+    if y_channel.shape[0] < 8 or y_channel.shape[1] < 8:
+        raise HTTPException(status_code=400, detail="Image must be at least 8x8 pixels")
 
     # Crop to multiple of 8
     y_cropped = _crop_to_multiple_of_8(y_channel)
