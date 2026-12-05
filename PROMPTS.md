@@ -670,14 +670,54 @@ Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/enco
 
 > Option 1. Make the 400 message say the limit clearly (e.g. "image too large for /jpeg/encode: max 1 MP"), and in AI_ATTACKS.md note option 3 (vectorising MiniJPEG) as possible future work.
 
+**Prompt 6: finish Exercise 10 (documentation)**
+
+> Good work. Now finish Exercise 10:
+>
+> 1. Commit PROMPTS.md and docs/attacks_after.txt: "docs(ex10): attack results after fixes".
+> 2. Write AI_ATTACKS.md:
+>    - Short intro: which AI, how the attacks were found (code reading), how they were tested for real (attacks/run_attacks.py inside a container on the compose network, with the exact PowerShell command), and that the script's first run had 4 wrong verdicts caused by bugs in the script itself, which we caught and fixed before trusting the results.
+>    - Main table: # | attack | did it work? (before, with the key evidence: e.g. /etc/passwd leaked, +2.66 GB RAM, API unhealthy) | fix | commit link(s) as https://github.com/AnnickRegnard/VideCodingLabs_2/commit/<full hash> | after.
+>    - Link the baseline commit b560895 as "state before fixes", and docs/attacks_before.txt / docs/attacks_after.txt.
+>    - "Best attack" section: #13 + #15 (the worker /run endpoint: arbitrary file read and SSRF). Explain the before/after behaviour and why we removed /run instead of filtering arguments.
+>    - "Predictions that were wrong" section: summarise the 7 you listed after the baseline run, plus the pids_limit mistake (128 → 512, af1c858) as an example of a fix that broke something and how it was caught.
+>    - "Not fixed / accepted risks": #30 (no auth between containers, internal network only, fixed operations), #31 (shell=True only reachable from s1_scripts/), #32 note only.
+>    - "Known limitations / future work": the 1 MP cap on /jpeg/encode and why (pure-Python Mini-JPEG ~42 µs/pixel), vectorising MiniJPEG as future work, battle silently skipping failed encodes, and a note that commit 89db79f's message says "503-style busy error" but a busy worker actually answers 200 with success: false.
+> 3. Update AI_REVIEW.md: the "Deferred to Ex 10" link to AI_ATTACKS.md must now work, and add one line saying #8/#9 were fixed in Ex 10 with their commits.
+> 4. Fix the README bug you found: /jpeg/encode quality_factor is a query parameter, so change the examples to ?quality_factor=90 etc., run them for real and paste the real responses.
+> 5. Fill in Exercise 10 → Verification Steps and Verification Notes in PROMPTS.md with the real numbers (19 WORKED + 3 PARTIAL before → 29 BLOCKED after, 1 accepted risk). Leave Manual Fixes for me. Log this prompt verbatim.
+> 6. Run the tests once more (all pass, coverage ≥ 70%), then commit: "docs(ex10): AI_ATTACKS.md, README and review updates". Show me git status
+
+**Prompt 7: correction during Prompt 6 (temp files)**
+
+> I said no to that rm. Tell me exactly where /tmp_r.png is (inside a container or on my Windows machine) and why it was created there. Don't delete anything outside the repo. Use a temp folder inside the repo that is in .gitignore (e.g. attacks/tmp/) for any future temp files, and continue with the rest of the prompt.
+
 ### Verification Steps
 <!-- Checklist of what was verified -->
+- [x] Worker request logging added first (`160c682`): every request and ffmpeg command line is visible in `docker compose logs ffmpeg`.
+- [x] All 32 attacks run for real with `attacks/run_attacks.py` inside a container on the compose network (command in [AI_ATTACKS.md](AI_ATTACKS.md)); baseline saved in `docs/attacks_before.txt` + `docs/attacks_before_logs.txt` (`b560895`).
+- [x] The script's own first run was checked against the logs and memory numbers: 4 false BLOCKED verdicts (#1, #12, #16, #18) traced to script bugs, fixed, whole suite re-run before the baseline was accepted.
+- [x] Each fix group in its own commit with regression tests in `tests/test_security.py` (worker handlers tested on a real local server, ffmpeg calls recorded).
+- [x] After every group: rebuild, `docker compose run --rm api pytest --cov=app --cov=services` (all pass, coverage ≥ 70 %), related quick attacks re-run with `--only`.
+- [x] After every worker change: one real `/battle` and one `/image/resize` in compose plus the worker log; battle result unchanged (amazonas_1_8.jpg, target 5000: JPEG q=8 4832 B PSNR 35.55, JPEG2000 5342 B, winner jpeg) from before group A to the end.
+- [x] Slow attacks (#3, #4, #25) and #25 + #27 together checked in one final full run into `docs/attacks_after.txt`.
+- [x] README examples run for real with query parameters; responses pasted from the real output.
+- [x] Final state: both containers healthy, restarts 0, no OOM kill, `/data` empty.
 
 ### Manual Fixes
 <!-- Log any manual fixes needed here -->
 
 ### Verification Notes
 <!-- Add verification results here -->
+- **Before the fixes (`b560895`): 19 WORKED + 3 PARTIAL** (#11, #14, #23), 8 BLOCKED (controls), 2 note only. Strongest: `/etc/passwd`, `/proc/self/environ` and the worker source read through `/run` (#13); SSRF to the API's OpenAPI document (#15); a 21 KB PNG cost +2.66 GB API RAM on `/jpeg/encode` (#3); the API went `unhealthy` under one large `/jpeg/encode` (#4) and under 100 concurrent ones (#25); all 8 parallel battles crashed (#27).
+- **After the fixes (`docs/attacks_after.txt`): 29 BLOCKED, 1 WORKED = accepted risk (#30, no auth between API and worker), 2 note only (#31 accepted risk, only reachable from `s1_scripts/`; #32).** During #25, API `/health` stayed ≤ 1.4 s with 0 failures; #27 8/8 correct and 4/4 through the API in parallel.
+- Tests: 192 pass (119 in `tests/test_security.py`), coverage 88 % (74 % after the first fix group).
+- **A fix that broke something:** the first full run after group I showed #26 17/100 and #27 1/8. Cause: worker `pids_limit: 128` (ffmpeg uses ~49 threads per JPEG2000 encode, thread creation failed with EAGAIN). Raised to 512 in `af1c858` and the full run repeated. A single `/battle` had not caught it; the concurrent attacks did.
+- `/jpeg/encode` capped at 1 MP after asking (Prompt 5): `amazonas.jpg` took 151 s. README examples switched to `amazonas_1_2.jpg`.
+- README bug fixed: `scale`, `subsampling`, `quality_factor` and `target_size_bytes` are query parameters; with `-F` the battle examples returned 422 and `scale=4` silently ran with scale 2. All examples now use `?name=value` with real responses.
+- Found while checking the README, **not changed** (Ex 5 behaviour): chroma subsampling through the worker returns the same image for all three modes, because PNG cannot store YUV and ffmpeg converts back to RGB. Documented in README and AI_ATTACKS.md.
+- Commit `89db79f`'s message says "503-style busy error"; a busy worker actually answers 200 with `success: false`. Noted in AI_ATTACKS.md, history not rewritten.
+- Host temp files during Prompt 6 went to the git-ignored `attacks/tmp/` (Prompt 7).
 
 
 ## Final Hand-in Cleanup

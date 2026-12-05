@@ -49,6 +49,8 @@ The FFmpeg image is unchanged: the Alpine switch (#1) was rejected (evidence bel
 | 17 | docker-compose.yml | Restart policy `unless-stopped` | **No change needed** | (agree with you) |
 | 18 | Dockerfile.ffmpeg | Make the worker the default ENTRYPOINT | **Rejected** | It would break the documented Ex 2 check (`docker run --rm practice1-ffmpeg -version`). |
 
+**Update (Ex 10):** #8 and #9 were fixed in Ex 10, each with regression tests: #8 in [77695c6](https://github.com/AnnickRegnard/VideCodingLabs_2/commit/77695c6cd976810209a5f53b7ee3d95f9ae7c9a6) (`/run` removed), [f4696ef](https://github.com/AnnickRegnard/VideCodingLabs_2/commit/f4696efc8407c4915330708e1adab0abd02f28d1) (paths confined to the shared dir) and [e5b48f8](https://github.com/AnnickRegnard/VideCodingLabs_2/commit/e5b48f800fe0f3a25ebfbf84ce9c8cd988cdc80b) (no filter injection); #9 in [89db79f](https://github.com/AnnickRegnard/VideCodingLabs_2/commit/89db79fdb608e9c5474540906580f5d4e73d70d7) (`ThreadingHTTPServer`, `Content-Length` cap, timeouts). This also resolves the first three limitations below. Details in [AI_ATTACKS.md](AI_ATTACKS.md).
+
 ### Known limitations after this exercise
 - **#16 is only partly effective.** The worker now reads `SHARED_DATA_DIR`, but `services/ffmpeg_client.py` still hard-codes `/data/...` in the arguments it sends to `/run` for `/battle`. Changing `SHARED_DATA_DIR` to anything other than `/data` would still break `/battle`. We left the Ex 6 client code untouched.
 - **The worker suppresses request logging** (`log_message` is overridden with `pass`), so `docker compose logs ffmpeg` cannot show which requests it served. The worker was proven to do the work in other ways (see verification).

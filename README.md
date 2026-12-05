@@ -184,39 +184,41 @@ curl -X POST http://localhost:8000/color/rgb-to-yuv \
 
 ### Image Resize (Downscale)
 
+Parameters such as `scale`, `subsampling`, `quality_factor` and
+`target_size_bytes` are **query parameters** (`?name=value`); only the image is
+sent as a form field. Sent with `-F` they are ignored (default used) or, for
+`target_size_bytes`, rejected with 422.
+
 ```bash
-# Downscale by factor of 2 (returns PNG)
-curl -X POST http://localhost:8000/image/resize \
+# Downscale by factor of 2 (returns PNG): 2337x1506 -> 1168x753
+curl -X POST "http://localhost:8000/image/resize?scale=2" \
   -F "file=@images/amazonas.jpg" \
-  -F "scale=2" \
   --output resized.png
 
-# Downscale by factor of 4
-curl -X POST http://localhost:8000/image/resize \
+# Downscale by factor of 4: 2337x1506 -> 584x376
+curl -X POST "http://localhost:8000/image/resize?scale=4" \
   -F "file=@images/amazonas.jpg" \
-  -F "scale=4" \
   --output resized_4x.png
 ```
 
 ### Chroma Subsampling
 
+Known limitation (found in Ex 10): through the FFmpeg worker the three modes currently return the same image, because the output is PNG and PNG cannot store YUV, so ffmpeg converts back to RGB before any subsampling happens. See [AI_ATTACKS.md](AI_ATTACKS.md#known-limitations--future-work).
+
 ```bash
 # 4:2:0 (default)
-curl -X POST http://localhost:8000/image/chroma \
+curl -X POST "http://localhost:8000/image/chroma?subsampling=4:2:0" \
   -F "file=@images/amazonas.jpg" \
-  -F "subsampling=4:2:0" \
   --output chroma_420.png
 
 # 4:2:2
-curl -X POST http://localhost:8000/image/chroma \
+curl -X POST "http://localhost:8000/image/chroma?subsampling=4:2:2" \
   -F "file=@images/amazonas.jpg" \
-  -F "subsampling=4:2:2" \
   --output chroma_422.png
 
 # 4:4:4 (no subsampling)
-curl -X POST http://localhost:8000/image/chroma \
+curl -X POST "http://localhost:8000/image/chroma?subsampling=4:4:4" \
   -F "file=@images/amazonas.jpg" \
-  -F "subsampling=4:4:4" \
   --output chroma_444.png
 ```
 
@@ -226,42 +228,47 @@ curl -X POST http://localhost:8000/image/chroma \
 
 ```bash
 # Quality factor 50 (default)
-curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas_1_2.jpg" \
-  -F "quality_factor=50"
-# Response: {"size_rle_pairs": 79905, "estimated_bytes": 159810, "psnr": 32.82, "quality_factor": 50}
+curl -X POST "http://localhost:8000/jpeg/encode?quality_factor=50" \
+  -F "file=@images/amazonas_1_2.jpg"
+# Response: {"size_rle_pairs":79905,"estimated_bytes":159810,"psnr":32.82,"quality_factor":50}
 
 # Quality factor 90
-curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas_1_2.jpg" \
-  -F "quality_factor=90"
+curl -X POST "http://localhost:8000/jpeg/encode?quality_factor=90" \
+  -F "file=@images/amazonas_1_2.jpg"
+# Response: {"size_rle_pairs":163773,"estimated_bytes":327546,"psnr":40.2,"quality_factor":90}
 
 # Quality factor 10 (high compression)
-curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas_1_2.jpg" \
-  -F "quality_factor=10"
+curl -X POST "http://localhost:8000/jpeg/encode?quality_factor=10" \
+  -F "file=@images/amazonas_1_2.jpg"
+# Response: {"size_rle_pairs":28115,"estimated_bytes":56230,"psnr":27.31,"quality_factor":10}
 ```
 
 ### JPEG vs JPEG2000 Battle
 
 ```bash
-# Target 5KB output size
-curl -X POST http://localhost:8000/battle \
-  -F "file=@images/amazonas.jpg" \
-  -F "target_size_bytes=5000"
+# Target 5KB output size (~30 s)
+curl -X POST "http://localhost:8000/battle?target_size_bytes=5000" \
+  -F "file=@images/amazonas.jpg"
 # Response:
-# {
-#   "target_size_bytes": 5000,
-#   "jpeg": {"size_bytes": 4980, "psnr": 31.2, "ssim": 0.93, "quality_param": 14},
-#   "jpeg2000": {"size_bytes": 5020, "psnr": 33.5, "ssim": 0.96, "quality_param": 7},
-#   "winner": "jpeg2000"
-# }
+# {"target_size_bytes":5000,
+#  "jpeg":{"size_bytes":235374,"psnr":29.94,"ssim":0.7777,"quality_param":31},
+#  "jpeg2000":{"size_bytes":4012,"psnr":18.35,"ssim":0.304,"quality_param":1315},
+#  "winner":"jpeg"}
 
 # Target 20KB output size
-curl -X POST http://localhost:8000/battle \
-  -F "file=@images/amazonas.jpg" \
-  -F "target_size_bytes=20000"
+curl -X POST "http://localhost:8000/battle?target_size_bytes=20000" \
+  -F "file=@images/amazonas.jpg"
+# Response:
+# {"target_size_bytes":20000,
+#  "jpeg":{"size_bytes":235374,"psnr":29.94,"ssim":0.7777,"quality_param":31},
+#  "jpeg2000":{"size_bytes":16220,"psnr":20.29,"ssim":0.3914,"quality_param":325},
+#  "winner":"jpeg"}
 ```
+
+Note: for the full-size image JPEG cannot get below ~235 KB even at the
+worst quality (`-q:v 31`), so it misses both targets and "wins" on quality;
+JPEG2000 does hit the target size. Use a smaller image (e.g.
+`images/amazonas_1_8.jpg`) for a fair comparison at these sizes.
 
 ---
 
