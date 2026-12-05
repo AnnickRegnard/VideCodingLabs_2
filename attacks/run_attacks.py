@@ -1025,7 +1025,7 @@ def attack_23():
     total += t
     ok = r is not None and r.ok and r.json().get("success") is True
     res.add(f"worker subsampling='bogus': HTTP {s}, success={ok} "
-            "(silently treated as 4:2:0)")
+            + ("(silently treated as 4:2:0)" if ok else "(rejected)"))
     res.status, res.seconds = "/".join(map(str, codes + [s])), total
     api_blocked = all(c == 422 for c in codes)
     res.verdict = "PARTIAL" if api_blocked and ok else ("BLOCKED" if api_blocked else "WORKED")

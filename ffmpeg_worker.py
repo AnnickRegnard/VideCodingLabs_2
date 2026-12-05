@@ -45,6 +45,16 @@ OUTPUT_LIMITS = ["-frames:v", "1", "-fs", str(MAX_OUTPUT_BYTES)]
 JPEG_Q_MIN, JPEG_Q_MAX = 2, 31            # ffmpeg -q:v range for mjpeg
 J2K_LEVEL_MIN, J2K_LEVEL_MAX = 1, 100_000  # libopenjpeg -compression_level
 
+# Resize/chroma parameters (Ex 10, C). 16384 is ffmpeg's maximum picture
+# side, so any larger downscale factor could only produce an empty image
+# (the API already rejects scales larger than the image).
+MAX_SCALE = 16384
+PIX_FMT_BY_SUBSAMPLING = {
+    "4:4:4": "yuv444p",
+    "4:2:2": "yuv422p",
+    "4:2:0": "yuv420p",
+}
+
 
 def safe_path(name):
     """Map a client-supplied file name to a path inside DATA_DIR, or None.
@@ -160,19 +170,21 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
     def _handle_resize(self, data):
         """Handle image resize request."""
-        input_file = data.get("input_file")
-        output_file = data.get("output_file")
-        scale = data.get("scale", 2)
+        # scale must be a real int in a sane range (Ex 10, C): it is put into
+        # the -vf filter string, so a raw string would allow filter injection
+        scale = self._int_param({"scale": data.get("scale", 2)}, "scale", 1, MAX_SCALE)
+        if scale is None:
+            return
 
         paths = self._io_paths(data, "input_file", "output_file", (".png",))
         if paths is None:
             return
         input_path, output_path = paths
 
-        # Run ffmpeg resize
+        # Run ffmpeg resize (scale is a validated int here)
         cmd = [
             "ffmpeg", "-y", *INPUT_OPTS, "-i", input_path,
-            "-vf", f"scale=iw/{scale}:ih/{scale}",
+            "-vf", f"scale=iw/{scale:d}:ih/{scale:d}",
             *OUTPUT_LIMITS, output_path
         ]
 
@@ -181,22 +193,19 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
     def _handle_chroma(self, data):
         """Handle chroma subsampling request."""
-        input_file = data.get("input_file")
-        output_file = data.get("output_file")
         subsampling = data.get("subsampling", "4:2:0")
+        # Whitelist only (Ex 10, C): an unknown mode is a 400, not a silent
+        # fallback to 4:2:0
+        if not isinstance(subsampling, str) or subsampling not in PIX_FMT_BY_SUBSAMPLING:
+            self._send_error(400, "subsampling must be one of "
+                             + ", ".join(PIX_FMT_BY_SUBSAMPLING))
+            return
+        pix_fmt = PIX_FMT_BY_SUBSAMPLING[subsampling]
 
         paths = self._io_paths(data, "input_file", "output_file", (".png",))
         if paths is None:
             return
         input_path, output_path = paths
-
-        # Map subsampling to pix_fmt
-        pix_fmt_map = {
-            "4:4:4": "yuv444p",
-            "4:2:2": "yuv422p",
-            "4:2:0": "yuv420p",
-        }
-        pix_fmt = pix_fmt_map.get(subsampling, "yuv420p")
 
         # Run ffmpeg chroma subsampling
         cmd = [

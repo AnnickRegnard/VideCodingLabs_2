@@ -175,3 +175,57 @@ def test_no_existence_oracle(worker):
     missing = _post(base, "/resize", {"input_file": "/etc/nope", "output_file": "o.png"})
     assert existing.status_code == missing.status_code == 400
     assert existing.json() == missing.json()
+
+
+# ============================================================
+# Group C: resize/chroma parameters validated
+# (#12 filter injection through `scale`, #23 silent chroma fallback)
+# ============================================================
+
+INJECTION = "1:ih/1,sendcmd=f=/etc/passwd,metadata=mode=add:key=k:value='"
+
+
+@pytest.mark.parametrize("scale", [INJECTION, "2", 0, -1, 2.5, True, None,
+                                   ffmpeg_worker.MAX_SCALE + 1, [2]])
+def test_resize_rejects_bad_scale(worker, scale):
+    """#12: only an int in range reaches the -vf filter string."""
+    base, fake, _ = worker
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png", "scale": scale})
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+def test_resize_valid_scale_builds_plain_filter(worker):
+    base, fake, _ = worker
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png", "scale": 4})
+    assert r.status_code == 200
+    cmd = fake.commands[0]
+    assert cmd[cmd.index("-vf") + 1] == "scale=iw/4:ih/4"
+
+
+def test_resize_default_scale_is_two(worker):
+    base, fake, _ = worker
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png"})
+    assert r.status_code == 200
+    assert "scale=iw/2:ih/2" in fake.commands[0]
+
+
+@pytest.mark.parametrize("mode", ["4:1:1", "yuv444p", "", 420, None])
+def test_chroma_rejects_unknown_mode(worker, mode):
+    """#23: no silent fallback to 4:2:0 for an unknown mode."""
+    base, fake, _ = worker
+    r = _post(base, "/chroma", {"input_file": "in.png", "output_file": "o.png",
+                                "subsampling": mode})
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+@pytest.mark.parametrize("mode,pix_fmt", [("4:4:4", "yuv444p"), ("4:2:2", "yuv422p"),
+                                          ("4:2:0", "yuv420p")])
+def test_chroma_valid_modes(worker, mode, pix_fmt):
+    base, fake, _ = worker
+    r = _post(base, "/chroma", {"input_file": "in.png", "output_file": "o.png",
+                                "subsampling": mode})
+    assert r.status_code == 200
+    cmd = fake.commands[0]
+    assert cmd[cmd.index("-pix_fmt") + 1] == pix_fmt
