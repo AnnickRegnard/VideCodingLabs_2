@@ -30,6 +30,14 @@ services:
       retries: 3
       start_period: 10s
     restart: unless-stopped
+    # Resource limits (Ex 10, #29): one bad request can no longer take the
+    # whole Docker VM. 1.5 GB covers 4 concurrent image jobs on 25 MP images
+    # (~200 MB each, app/limits.py) plus the app; 2 CPUs; 256 processes /
+    # threads (uvicorn's threadpool uses up to 40). `docker compose run api
+    # pytest` runs under the same limits.
+    mem_limit: 1536m
+    cpus: 2.0
+    pids_limit: 256
 
   ffmpeg:
     build:
@@ -53,6 +61,12 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+    # Resource limits (Ex 10, #29): at most 4 ffmpeg processes run at once,
+    # each on an image of at most 25 MP (ffmpeg_worker.py), so 2 GB, 2 CPUs
+    # and 128 processes / threads are enough for the worker.
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 128
     # Expose port 8080 internally (not published to host)
     expose:
       - "8080"
