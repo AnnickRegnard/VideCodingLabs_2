@@ -33,6 +33,30 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ffmpeg_worker")
 
+# Options added to every ffmpeg command (Ex 10, A):
+# - inputs may only be read through the local "file" protocol (no http://,
+#   tcp://, concat: ... so no SSRF and no reading through other protocols)
+# - outputs are a single frame and at most 50 MB (no multi-GB video files)
+INPUT_OPTS = ["-protocol_whitelist", "file"]
+MAX_OUTPUT_BYTES = 50 * 1024 * 1024
+OUTPUT_LIMITS = ["-frames:v", "1", "-fs", str(MAX_OUTPUT_BYTES)]
+
+# Allowed numeric ranges for the battle operations
+JPEG_Q_MIN, JPEG_Q_MAX = 2, 31            # ffmpeg -q:v range for mjpeg
+J2K_LEVEL_MIN, J2K_LEVEL_MAX = 1, 100_000  # libopenjpeg -compression_level
+
+
+def parse_metric(metric, stderr):
+    """Average PSNR ("average:") or SSIM ("All:") from ffmpeg stderr; 0.0 if missing."""
+    key = "average:" if metric == "psnr" else "All:"
+    for line in stderr.splitlines():
+        if f"Parsed_{metric}" in line and key in line:
+            try:
+                return float(line.split(key)[1].split()[0])
+            except (IndexError, ValueError):
+                pass
+    return 0.0
+
 
 def _logged(handler_method):
     """Log client IP, method, path, HTTP status and duration of a request.
@@ -97,15 +121,20 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             self._send_error(400, "Invalid JSON")
             return
 
-        # Route to appropriate handler
+        # Route to appropriate handler. Only fixed operations exist: the
+        # generic /run endpoint (arbitrary ffmpeg arguments) was removed (Ex 10, A).
         if path == "/health":
             self._send_json({"status": "ok"})
         elif path == "/resize":
             self._handle_resize(data)
         elif path == "/chroma":
             self._handle_chroma(data)
-        elif path == "/run":
-            self._handle_run(data)
+        elif path == "/encode/jpeg":
+            self._handle_encode_jpeg(data)
+        elif path == "/encode/jpeg2000":
+            self._handle_encode_jpeg2000(data)
+        elif path == "/metrics":
+            self._handle_metrics(data)
         else:
             self._send_error(404, f"Unknown endpoint: {path}")
 
@@ -128,9 +157,9 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
         # Run ffmpeg resize
         cmd = [
-            "ffmpeg", "-y", "-i", input_path,
+            "ffmpeg", "-y", *INPUT_OPTS, "-i", input_path,
             "-vf", f"scale=iw/{scale}:ih/{scale}",
-            output_path
+            *OUTPUT_LIMITS, output_path
         ]
 
         result = self._run_ffmpeg(cmd)
@@ -163,35 +192,100 @@ class FFmpegHandler(BaseHTTPRequestHandler):
 
         # Run ffmpeg chroma subsampling
         cmd = [
-            "ffmpeg", "-y", "-i", input_path,
+            "ffmpeg", "-y", *INPUT_OPTS, "-i", input_path,
             "-pix_fmt", pix_fmt,
-            output_path
+            *OUTPUT_LIMITS, output_path
         ]
 
         result = self._run_ffmpeg(cmd)
         self._send_json(result)
 
-    def _handle_run(self, data):
-        """Handle generic ffmpeg command execution."""
-        args = data.get("args", [])
-        if not args:
-            self._send_error(400, "Missing args array")
+    # ------------------------------------------------------------
+    # Fixed operations used by /battle (Ex 10, A). Each one accepts only
+    # file names and validated numbers; the command is built here.
+    # ------------------------------------------------------------
+
+    def _int_param(self, data, name, low, high):
+        """Return data[name] as an int in [low, high], or send 400 and return None."""
+        value = data.get(name)
+        # bool is a subclass of int in Python, so reject it explicitly
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            self._send_error(400, f"{name} must be an integer between {low} and {high}")
+            return None
+        return value
+
+    def _io_paths(self, data, in_key, out_key, out_suffixes):
+        """Resolve input/output paths; send 400/404 and return None on error."""
+        input_file = data.get(in_key)
+        output_file = data.get(out_key)
+        if not isinstance(input_file, str) or not isinstance(output_file, str) \
+                or not input_file or not output_file:
+            self._send_error(400, f"Missing {in_key} or {out_key}")
+            return None
+        # The output format is fixed by the operation, never by the caller
+        if not output_file.lower().endswith(out_suffixes):
+            self._send_error(400, f"{out_key} must end with {' or '.join(out_suffixes)}")
+            return None
+        input_path = os.path.join(DATA_DIR, input_file)
+        if not os.path.exists(input_path):
+            self._send_error(404, f"Input file not found: {input_path}")
+            return None
+        return input_path, os.path.join(DATA_DIR, output_file)
+
+    def _handle_encode_jpeg(self, data):
+        """Encode one image as JPEG with -q:v q (2 = best ... 31 = worst)."""
+        q = self._int_param(data, "q", JPEG_Q_MIN, JPEG_Q_MAX)
+        if q is None:
             return
+        paths = self._io_paths(data, "input_file", "output_file", (".jpg", ".jpeg"))
+        if paths is None:
+            return
+        input_path, output_path = paths
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS, "-i", input_path,
+               "-q:v", str(q), "-update", "1", *OUTPUT_LIMITS, output_path]
+        self._send_json(self._run_ffmpeg(cmd))
 
-        # Prepend ffmpeg if not already present
-        if args[0] != "ffmpeg":
-            args = ["ffmpeg"] + args
+    def _handle_encode_jpeg2000(self, data):
+        """Encode one image as JPEG2000 (libopenjpeg) at a compression level."""
+        level = self._int_param(data, "compression_level", J2K_LEVEL_MIN, J2K_LEVEL_MAX)
+        if level is None:
+            return
+        paths = self._io_paths(data, "input_file", "output_file", (".jp2",))
+        if paths is None:
+            return
+        input_path, output_path = paths
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS, "-i", input_path,
+               "-c:v", "libopenjpeg", "-compression_level", str(level),
+               "-update", "1", *OUTPUT_LIMITS, output_path]
+        self._send_json(self._run_ffmpeg(cmd))
 
-        # Resolve any /data paths
-        resolved_args = []
-        for arg in args:
-            if arg.startswith("/data/"):
-                resolved_args.append(arg)
-            else:
-                resolved_args.append(arg)
+    def _handle_metrics(self, data):
+        """PSNR and SSIM of distorted_file against reference_file.
 
-        result = self._run_ffmpeg(resolved_args)
-        self._send_json(result)
+        Same filters and parsing as services/dwt.py / exercise9.py, but run
+        and parsed here so the caller never supplies ffmpeg arguments.
+        """
+        values = {}
+        for key in ("reference_file", "distorted_file"):
+            name = data.get(key)
+            if not isinstance(name, str) or not name:
+                self._send_error(400, f"Missing {key}")
+                return
+            values[key] = os.path.join(DATA_DIR, name)
+            if not os.path.exists(values[key]):
+                self._send_error(404, f"Input file not found: {values[key]}")
+                return
+        metrics = {}
+        for metric in ("psnr", "ssim"):
+            cmd = ["ffmpeg", *INPUT_OPTS, "-i", values["distorted_file"],
+                   *INPUT_OPTS, "-i", values["reference_file"],
+                   "-lavfi", metric, "-f", "null", "-"]
+            result = self._run_ffmpeg(cmd)
+            if not result.get("success"):
+                self._send_json(result)
+                return
+            metrics[metric] = parse_metric(metric, result.get("stderr", ""))
+        self._send_json({"success": True, **metrics})
 
     def _run_ffmpeg(self, cmd):
         """Run ffmpeg command and return result dict."""

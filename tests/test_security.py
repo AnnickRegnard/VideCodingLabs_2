@@ -1,0 +1,123 @@
+"""Security regression tests for the Exercise 10 attacks.
+
+Each test names the attack number(s) from AI_ATTACKS.md that it guards.
+
+Worker tests start the real FFmpegHandler on a free local port, in a thread,
+with SHARED_DATA_DIR pointing at a pytest tmp dir. ffmpeg is not installed in
+the API image where the tests run, so subprocess.run inside the worker module
+is replaced by a fake that records the command and pretends ffmpeg succeeded.
+"""
+import subprocess
+import threading
+from http.server import HTTPServer
+
+import pytest
+import requests
+
+import ffmpeg_worker
+
+
+# ============================================================
+# Worker fixture: real HTTP server + recorded ffmpeg commands
+# ============================================================
+
+class FakeFFmpeg:
+    """Stand-in for subprocess.run: records commands, returns canned output."""
+
+    def __init__(self):
+        self.commands = []
+        self.stderr = ""
+
+    def __call__(self, cmd, **kwargs):
+        self.commands.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=self.stderr)
+
+
+@pytest.fixture
+def worker(tmp_path, monkeypatch):
+    """Yield (base_url, fake_ffmpeg, data_dir) for a worker on a free port."""
+    fake = FakeFFmpeg()
+    monkeypatch.setattr(ffmpeg_worker, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", fake)
+    server = HTTPServer(("127.0.0.1", 0), ffmpeg_worker.FFmpegHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    (tmp_path / "in.png").write_bytes(b"\x89PNG fake")
+    yield f"http://127.0.0.1:{server.server_address[1]}", fake, tmp_path
+    server.shutdown()
+    server.server_close()
+
+
+def _post(base, path, payload):
+    return requests.post(f"{base}{path}", json=payload, timeout=5)
+
+
+# ============================================================
+# Group A: generic /run replaced by fixed operations
+# (#13 file read, #14 file write, #15 SSRF, #17 disk fill, #18 huge stdout)
+# ============================================================
+
+def test_run_endpoint_removed(worker):
+    """#13/#14/#15/#17/#18: arbitrary ffmpeg arguments are no longer accepted."""
+    base, fake, _ = worker
+    r = _post(base, "/run", {"args": ["-i", "/etc/passwd", "-f", "rawvideo", "-"]})
+    assert r.status_code == 404
+    assert fake.commands == []
+
+
+def test_encode_jpeg_builds_fixed_command(worker):
+    """The worker builds the command; only q and file names come from the caller."""
+    base, fake, data_dir = worker
+    r = _post(base, "/encode/jpeg", {"input_file": "in.png", "output_file": "o.jpg", "q": 5})
+    assert r.status_code == 200 and r.json()["success"] is True
+    cmd = fake.commands[0]
+    assert cmd[cmd.index("-q:v") + 1] == "5"
+    assert cmd[cmd.index("-protocol_whitelist") + 1] == "file"      # #15
+    assert cmd[cmd.index("-frames:v") + 1] == "1"                   # #17/#18
+    assert cmd[cmd.index("-fs") + 1] == str(ffmpeg_worker.MAX_OUTPUT_BYTES)
+    assert cmd[-1] == str(data_dir / "o.jpg")
+
+
+@pytest.mark.parametrize("q", [1, 32, "5", 2.5, True, None])
+def test_encode_jpeg_rejects_bad_quality(worker, q):
+    base, fake, _ = worker
+    r = _post(base, "/encode/jpeg", {"input_file": "in.png", "output_file": "o.jpg", "q": q})
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+def test_encode_jpeg_rejects_other_output_formats(worker):
+    """#17/#18: the caller cannot pick a raw video container as output."""
+    base, fake, _ = worker
+    r = _post(base, "/encode/jpeg", {"input_file": "in.png", "output_file": "fill.avi", "q": 5})
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+def test_encode_jpeg2000_level_validated(worker):
+    base, fake, _ = worker
+    ok = _post(base, "/encode/jpeg2000",
+               {"input_file": "in.png", "output_file": "o.jp2", "compression_level": 12})
+    assert ok.status_code == 200
+    assert "libopenjpeg" in fake.commands[0]
+    bad = _post(base, "/encode/jpeg2000",
+                {"input_file": "in.png", "output_file": "o.jp2", "compression_level": 0})
+    assert bad.status_code == 400
+    assert len(fake.commands) == 1
+
+
+def test_metrics_parses_psnr_and_ssim(worker):
+    base, fake, data_dir = worker
+    (data_dir / "d.jpg").write_bytes(b"x")
+    fake.stderr = ("[Parsed_psnr_0 @ 0x1] PSNR y:40 u:41 v:42 average:35.55 min:30 max:40\n"
+                   "[Parsed_ssim_0 @ 0x2] SSIM Y:0.9 U:0.9 V:0.9 All:0.9422 (12.4)\n")
+    r = _post(base, "/metrics", {"reference_file": "in.png", "distorted_file": "d.jpg"})
+    assert r.status_code == 200
+    assert r.json()["psnr"] == pytest.approx(35.55)
+    assert r.json()["ssim"] == pytest.approx(0.9422)
+    for cmd in fake.commands:
+        assert cmd.count("-protocol_whitelist") == 2   # both inputs restricted
+
+
+def test_parse_metric_missing_returns_zero():
+    assert ffmpeg_worker.parse_metric("psnr", "no metric here") == 0.0

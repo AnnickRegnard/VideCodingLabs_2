@@ -202,21 +202,20 @@ class FFmpegClient:
     # Battle: JPEG vs JPEG2000
     # ============================================================
 
-    def _run_ffmpeg_command(self, cmd: list) -> Dict[str, Any]:
-        """Run an FFmpeg command via the HTTP worker's /run endpoint."""
-        if not self.is_available():
-            raise RuntimeError("FFmpeg service not available")
+    # The worker only offers fixed operations (Ex 10, A): the client sends
+    # file names and numbers, never ffmpeg arguments.
+    J2K_LEVEL_MAX = 100_000   # must match J2K_LEVEL_MAX in ffmpeg_worker.py
 
-        response = requests.post(
-            f"{self.base_url}/run",
-            json={"args": cmd},
-            timeout=60
-        )
-        response.raise_for_status()
-        result = response.json()
-
-        if not result.get("success"):
-            raise RuntimeError(f"FFmpeg command failed: {result.get('stderr', result.get('error'))}")
+    def _worker_op(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Call one fixed worker operation; raise RuntimeError on failure."""
+        response = requests.post(f"{self.base_url}{endpoint}", json=payload, timeout=60)
+        try:
+            result = response.json()
+        except ValueError:
+            result = {}
+        if response.status_code != 200 or not result.get("success"):
+            raise RuntimeError(f"FFmpeg operation {endpoint} failed: "
+                               f"{result.get('stderr') or result.get('error')}")
         return result
 
     def _get_file_size(self, filename: str) -> int:
@@ -234,46 +233,10 @@ class FFmpegClient:
         Returns:
             Tuple of (psnr, ssim)
         """
-        # Use the /run endpoint to execute ffmpeg with psnr and ssim filters
-        # PSNR
-        psnr_cmd = [
-            "ffmpeg", "-i", f"/data/{compressed_file}",
-            "-i", f"/data/{original_file}",
-            "-lavfi", "psnr", "-f", "null", "-"
-        ]
-        psnr_result = self._run_ffmpeg_command(psnr_cmd)
-        psnr = self._parse_psnr(psnr_result.get("stderr", ""))
-
-        # SSIM
-        ssim_cmd = [
-            "ffmpeg", "-i", f"/data/{compressed_file}",
-            "-i", f"/data/{original_file}",
-            "-lavfi", "ssim", "-f", "null", "-"
-        ]
-        ssim_result = self._run_ffmpeg_command(ssim_cmd)
-        ssim = self._parse_ssim(ssim_result.get("stderr", ""))
-
-        return psnr, ssim
-
-    def _parse_psnr(self, stderr: str) -> float:
-        """Parse PSNR value from ffmpeg stderr."""
-        for line in stderr.splitlines():
-            if "Parsed_psnr" in line and "average:" in line:
-                try:
-                    return float(line.split("average:")[1].split()[0])
-                except (IndexError, ValueError):
-                    pass
-        return 0.0
-
-    def _parse_ssim(self, stderr: str) -> float:
-        """Parse SSIM value from ffmpeg stderr."""
-        for line in stderr.splitlines():
-            if "Parsed_ssim" in line and "All:" in line:
-                try:
-                    return float(line.split("All:")[1].split()[0])
-                except (IndexError, ValueError):
-                    pass
-        return 0.0
+        # The worker runs ffmpeg's psnr and ssim filters and parses them
+        result = self._worker_op("/metrics", {"reference_file": original_file,
+                                              "distorted_file": compressed_file})
+        return float(result["psnr"]), float(result["ssim"])
 
     def _find_best_jpeg_quality(self, input_file: str, target_size: int) -> Tuple[int, str, int]:
         """Find the JPEG quality (-q:v) that produces file size closest to target.
@@ -293,15 +256,9 @@ class FFmpegClient:
         # JPEG -q:v ranges from 2 (best) to 31 (worst)
         for q in range(2, 32):
             output_file = f"battle_jpeg_q{q}_{uuid.uuid4().hex[:8]}.jpg"
-            cmd = [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", f"/data/{input_file}",
-                "-q:v", str(q),
-                "-update", "1",
-                f"/data/{output_file}"
-            ]
             try:
-                self._run_ffmpeg_command(cmd)
+                self._worker_op("/encode/jpeg", {"input_file": input_file,
+                                                 "output_file": output_file, "q": q})
                 size = self._get_file_size(output_file)
                 diff = abs(size - target_size)
 
@@ -333,7 +290,9 @@ class FFmpegClient:
             Tuple of (best_compression_level, output_filename, output_size)
         """
         # Starting compression level: raw_size / target_size
-        start_level = max(1, round(raw_size / target_size))
+        # (clamped to the range the worker accepts; only absurd targets such
+        # as 1 byte are affected)
+        start_level = min(max(1, round(raw_size / target_size)), self.J2K_LEVEL_MAX - 9)
         best_level = start_level
         best_size = 0
         best_output = ""
@@ -344,16 +303,10 @@ class FFmpegClient:
 
         for level in search_range:
             output_file = f"battle_j2k_l{level}_{uuid.uuid4().hex[:8]}.jp2"
-            cmd = [
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", f"/data/{input_file}",
-                "-c:v", "libopenjpeg",
-                "-compression_level", str(level),
-                "-update", "1",
-                f"/data/{output_file}"
-            ]
             try:
-                self._run_ffmpeg_command(cmd)
+                self._worker_op("/encode/jpeg2000", {"input_file": input_file,
+                                                     "output_file": output_file,
+                                                     "compression_level": level})
                 size = self._get_file_size(output_file)
                 diff = abs(size - target_size)
 

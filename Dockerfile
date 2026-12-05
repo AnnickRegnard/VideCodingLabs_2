@@ -33,6 +33,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=app:app app/ ./app/
 COPY --chown=app:app services/ ./services/
 COPY --chown=app:app tests/ ./tests/
+# The FFmpeg worker script is only copied so tests/test_security.py can test
+# its handlers; the API never runs it (Ex 10)
+COPY --chown=app:app ffmpeg_worker.py ./
 
 # Drop root privileges for the running service (Ex 9, #7)
 USER app
