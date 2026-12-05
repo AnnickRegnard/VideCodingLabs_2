@@ -227,8 +227,8 @@ class FFmpegClient:
         """Compute PSNR and SSIM between two images using FFmpeg.
 
         Args:
-            original_file: Filename of original image in /data
-            compressed_file: Filename of compressed image in /data
+            original_file: File name of the original image in the shared data dir
+            compressed_file: File name of the compressed image in the shared data dir
 
         Returns:
             Tuple of (psnr, ssim)
@@ -242,7 +242,7 @@ class FFmpegClient:
         """Find the JPEG quality (-q:v) that produces file size closest to target.
 
         Args:
-            input_file: Input filename in /data
+            input_file: Input file name in the shared data dir
             target_size: Target file size in bytes
 
         Returns:
@@ -282,7 +282,7 @@ class FFmpegClient:
         """Find the JPEG2000 compression_level that produces file size closest to target.
 
         Args:
-            input_file: Input filename in /data
+            input_file: Input file name in the shared data dir
             target_size: Target file size in bytes
             raw_size: Raw (uncompressed) image size in bytes
 

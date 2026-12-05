@@ -121,3 +121,57 @@ def test_metrics_parses_psnr_and_ssim(worker):
 
 def test_parse_metric_missing_returns_zero():
     assert ffmpeg_worker.parse_metric("psnr", "no metric here") == 0.0
+
+
+# ============================================================
+# Group B: every path confined to the shared directory
+# (#10 path escape / existence oracle, #11 writes outside /data)
+# ============================================================
+
+BAD_NAMES = ["/etc/passwd", "../etc/passwd", "../../tmp/x.png", "sub/x.png",
+             "..", ".", "", "a\\b.png", "/tmp/ex10_pwn.png", "x\x00.png"]
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_safe_path_rejects(name, tmp_path, monkeypatch):
+    monkeypatch.setattr(ffmpeg_worker, "DATA_DIR", str(tmp_path))
+    assert ffmpeg_worker.safe_path(name) is None
+
+
+def test_safe_path_accepts_plain_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(ffmpeg_worker, "DATA_DIR", str(tmp_path))
+    assert ffmpeg_worker.safe_path("in.png") == str((tmp_path / "in.png").resolve())
+
+
+def test_safe_path_rejects_symlink_escape(tmp_path, monkeypatch):
+    """A symlink planted in the shared dir must not lead outside it."""
+    monkeypatch.setattr(ffmpeg_worker, "DATA_DIR", str(tmp_path))
+    (tmp_path / "link.png").symlink_to("/etc/passwd")
+    assert ffmpeg_worker.safe_path("link.png") is None
+
+
+@pytest.mark.parametrize("endpoint,payload", [
+    ("/resize", {"input_file": "/etc/passwd", "output_file": "o.png", "scale": 2}),
+    ("/chroma", {"input_file": "../etc/hostname", "output_file": "o.png"}),
+    ("/chroma", {"input_file": "in.png", "output_file": "/tmp/ex10_pwn.png"}),
+    ("/resize", {"input_file": "in.png", "output_file": "../tmp/x.png", "scale": 2}),
+    ("/encode/jpeg", {"input_file": "in.png", "output_file": "../o.jpg", "q": 5}),
+    ("/encode/jpeg2000", {"input_file": "/etc/passwd", "output_file": "o.jp2",
+                          "compression_level": 5}),
+    ("/metrics", {"reference_file": "/etc/passwd", "distorted_file": "in.png"}),
+])
+def test_endpoints_reject_paths_outside_shared_dir(worker, endpoint, payload):
+    """#10/#11: no endpoint runs ffmpeg on a path outside the shared dir."""
+    base, fake, _ = worker
+    r = _post(base, endpoint, payload)
+    assert r.status_code == 400
+    assert fake.commands == []
+
+
+def test_no_existence_oracle(worker):
+    """#10: existing and missing system files get the same answer."""
+    base, _, _ = worker
+    existing = _post(base, "/resize", {"input_file": "/etc/passwd", "output_file": "o.png"})
+    missing = _post(base, "/resize", {"input_file": "/etc/nope", "output_file": "o.png"})
+    assert existing.status_code == missing.status_code == 400
+    assert existing.json() == missing.json()

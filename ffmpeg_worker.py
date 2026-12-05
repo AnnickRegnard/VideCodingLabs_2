@@ -46,6 +46,26 @@ JPEG_Q_MIN, JPEG_Q_MAX = 2, 31            # ffmpeg -q:v range for mjpeg
 J2K_LEVEL_MIN, J2K_LEVEL_MAX = 1, 100_000  # libopenjpeg -compression_level
 
 
+def safe_path(name):
+    """Map a client-supplied file name to a path inside DATA_DIR, or None.
+
+    Only plain file names are accepted (Ex 10, B): no absolute paths, no
+    directory parts, no '..', and the resolved path (symlinks followed)
+    must still be inside DATA_DIR.
+    """
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return None
+    if os.path.isabs(name) or "/" in name or "\\" in name or "\x00" in name:
+        return None
+    if name != os.path.basename(name):
+        return None
+    base = os.path.realpath(DATA_DIR)
+    path = os.path.realpath(os.path.join(base, name))
+    if os.path.dirname(path) != base:
+        return None
+    return path
+
+
 def parse_metric(metric, stderr):
     """Average PSNR ("average:") or SSIM ("All:") from ffmpeg stderr; 0.0 if missing."""
     key = "average:" if metric == "psnr" else "All:"
@@ -144,16 +164,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         output_file = data.get("output_file")
         scale = data.get("scale", 2)
 
-        if not input_file or not output_file:
-            self._send_error(400, "Missing input_file or output_file")
+        paths = self._io_paths(data, "input_file", "output_file", (".png",))
+        if paths is None:
             return
-
-        input_path = os.path.join(DATA_DIR, input_file)
-        output_path = os.path.join(DATA_DIR, output_file)
-
-        if not os.path.exists(input_path):
-            self._send_error(404, f"Input file not found: {input_path}")
-            return
+        input_path, output_path = paths
 
         # Run ffmpeg resize
         cmd = [
@@ -171,16 +185,10 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         output_file = data.get("output_file")
         subsampling = data.get("subsampling", "4:2:0")
 
-        if not input_file or not output_file:
-            self._send_error(400, "Missing input_file or output_file")
+        paths = self._io_paths(data, "input_file", "output_file", (".png",))
+        if paths is None:
             return
-
-        input_path = os.path.join(DATA_DIR, input_file)
-        output_path = os.path.join(DATA_DIR, output_file)
-
-        if not os.path.exists(input_path):
-            self._send_error(404, f"Input file not found: {input_path}")
-            return
+        input_path, output_path = paths
 
         # Map subsampling to pix_fmt
         pix_fmt_map = {
@@ -226,11 +234,15 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         if not output_file.lower().endswith(out_suffixes):
             self._send_error(400, f"{out_key} must end with {' or '.join(out_suffixes)}")
             return None
-        input_path = os.path.join(DATA_DIR, input_file)
-        if not os.path.exists(input_path):
-            self._send_error(404, f"Input file not found: {input_path}")
+        input_path = safe_path(input_file)
+        output_path = safe_path(output_file)
+        if input_path is None or output_path is None:
+            self._send_error(400, "File names must be plain names inside the shared directory")
             return None
-        return input_path, os.path.join(DATA_DIR, output_file)
+        if not os.path.isfile(input_path):
+            self._send_error(404, f"Input file not found: {input_file}")
+            return None
+        return input_path, output_path
 
     def _handle_encode_jpeg(self, data):
         """Encode one image as JPEG with -q:v q (2 = best ... 31 = worst)."""
@@ -271,9 +283,12 @@ class FFmpegHandler(BaseHTTPRequestHandler):
             if not isinstance(name, str) or not name:
                 self._send_error(400, f"Missing {key}")
                 return
-            values[key] = os.path.join(DATA_DIR, name)
-            if not os.path.exists(values[key]):
-                self._send_error(404, f"Input file not found: {values[key]}")
+            values[key] = safe_path(name)
+            if values[key] is None:
+                self._send_error(400, "File names must be plain names inside the shared directory")
+                return
+            if not os.path.isfile(values[key]):
+                self._send_error(404, f"Input file not found: {name}")
                 return
         metrics = {}
         for metric in ("psnr", "ssim"):
