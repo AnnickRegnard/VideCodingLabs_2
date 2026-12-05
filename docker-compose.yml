@@ -62,11 +62,14 @@ services:
       start_period: 5s
     restart: unless-stopped
     # Resource limits (Ex 10, #29): at most 4 ffmpeg processes run at once,
-    # each on an image of at most 25 MP (ffmpeg_worker.py), so 2 GB, 2 CPUs
-    # and 128 processes / threads are enough for the worker.
+    # each on an image of at most 25 MP (ffmpeg_worker.py), so 2 GB and 2 CPUs
+    # are enough. pids_limit counts threads: ffmpeg sizes its thread pools from
+    # the host's CPU count (16 here, `cpus` does not change that) and one
+    # JPEG2000 encode measured 49 threads, so 4 concurrent jobs need ~200.
+    # 512 leaves headroom and still stops a fork bomb.
     mem_limit: 2g
     cpus: 2.0
-    pids_limit: 128
+    pids_limit: 512
     # Expose port 8080 internally (not published to host)
     expose:
       - "8080"
