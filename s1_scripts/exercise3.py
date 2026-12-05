@@ -14,6 +14,7 @@ ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv422p images/amazonas_422.yuv
 ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv420p images/amazonas_420.yuv
 ffmpeg -y -i images/amazonas.jpg -pix_fmt yuv411p images/amazonas_411.yuv
 Then compares their sizes.
+Note: the .yuv files are not tracked in git (see .gitignore); run the four ffmpeg commands above first to regenerate them.
 
 2. Converts the amazonas image to YUV. Applies a Gaussian blur only to Y in one copy, 
 and only to U and V in another, to see which loss is more noticeable.

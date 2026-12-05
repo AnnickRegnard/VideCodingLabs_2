@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Large generated media (regenerate with the ffmpeg commands in s1_scripts/exercise3.py)
+*.yuv
