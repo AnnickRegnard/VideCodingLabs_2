@@ -11,8 +11,10 @@ from services.color import ColorTranslator
 router = APIRouter(prefix="/color", tags=["color"])
 
 
+# Plain `def` (not `async def`): FastAPI runs it in the threadpool, so the
+# CPU work does not block the event loop (Ex 10, G)
 @router.post("/rgb-to-yuv", response_model=RGBToYUVResponse)
-async def rgb_to_yuv(request: RGBToYUVRequest):
+def rgb_to_yuv(request: RGBToYUVRequest):
     """Convert RGB pixel(s) to YUV using BT.601 coefficients.
 
     Accepts a single RGB pixel or a list of RGB pixels.

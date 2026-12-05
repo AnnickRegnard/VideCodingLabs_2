@@ -5,7 +5,7 @@ Compares JPEG and JPEG2000 compression at a target file size.
 from fastapi import APIRouter, UploadFile, File, Query, HTTPException
 import numpy as np
 
-from app.limits import open_upload_image
+from app.limits import image_job, open_upload_image
 from app.schemas import BattleResponse
 from services.ffmpeg_client import get_ffmpeg_client
 
@@ -27,8 +27,11 @@ def _load_image(file: UploadFile) -> np.ndarray:
         raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
 
 
+# Plain `def` (not `async def`): FastAPI runs it in the threadpool, so the
+# CPU work does not block the event loop (Ex 10, G)
 @router.post("", response_model=BattleResponse)
-async def battle(
+@image_job
+def battle(
     file: UploadFile = File(..., description="Image file to compress"),
     target_size_bytes: int = Query(..., gt=0, description="Target file size in bytes")
 ):

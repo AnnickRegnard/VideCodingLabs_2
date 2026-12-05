@@ -238,16 +238,23 @@ class FFmpegClient:
                                               "distorted_file": compressed_file})
         return float(result["psnr"]), float(result["ssim"])
 
-    def _find_best_jpeg_quality(self, input_file: str, target_size: int) -> Tuple[int, str, int]:
+    def _find_best_jpeg_quality(self, input_file: str, target_size: int,
+                                run_id: str = None, created: list = None) -> Tuple[int, str, int]:
         """Find the JPEG quality (-q:v) that produces file size closest to target.
 
         Args:
             input_file: Input file name in the shared data dir
             target_size: Target file size in bytes
 
+            run_id: Battle id used in every file name (Ex 10, G).
+            created: List that receives every file name created, so the
+                battle deletes exactly its own files.
+
         Returns:
             Tuple of (best_q, output_filename, output_size)
         """
+        run_id = run_id or uuid.uuid4().hex
+        created = created if created is not None else []
         best_q = 2
         best_size = 0
         best_output = ""
@@ -255,7 +262,8 @@ class FFmpegClient:
 
         # JPEG -q:v ranges from 2 (best) to 31 (worst)
         for q in range(2, 32):
-            output_file = f"battle_jpeg_q{q}_{uuid.uuid4().hex[:8]}.jpg"
+            output_file = f"battle_{run_id}_jpeg_q{q}.jpg"
+            created.append(output_file)
             try:
                 self._worker_op("/encode/jpeg", {"input_file": input_file,
                                                  "output_file": output_file, "q": q})
@@ -278,7 +286,9 @@ class FFmpegClient:
 
         return best_q, best_output, best_size
 
-    def _find_best_jpeg2000_compression(self, input_file: str, target_size: int, raw_size: int) -> Tuple[int, str, int]:
+    def _find_best_jpeg2000_compression(self, input_file: str, target_size: int, raw_size: int,
+                                        run_id: str = None,
+                                        created: list = None) -> Tuple[int, str, int]:
         """Find the JPEG2000 compression_level that produces file size closest to target.
 
         Args:
@@ -286,9 +296,14 @@ class FFmpegClient:
             target_size: Target file size in bytes
             raw_size: Raw (uncompressed) image size in bytes
 
+            run_id: Battle id used in every file name (Ex 10, G).
+            created: List that receives every file name created.
+
         Returns:
             Tuple of (best_compression_level, output_filename, output_size)
         """
+        run_id = run_id or uuid.uuid4().hex
+        created = created if created is not None else []
         # Starting compression level: raw_size / target_size
         # (clamped to the range the worker accepts; only absurd targets such
         # as 1 byte are affected)
@@ -302,7 +317,8 @@ class FFmpegClient:
         search_range = range(max(1, start_level - 5), start_level + 10)
 
         for level in search_range:
-            output_file = f"battle_j2k_l{level}_{uuid.uuid4().hex[:8]}.jp2"
+            output_file = f"battle_{run_id}_j2k_l{level}.jp2"
+            created.append(output_file)
             try:
                 self._worker_op("/encode/jpeg2000", {"input_file": input_file,
                                                      "output_file": output_file,
@@ -338,25 +354,29 @@ class FFmpegClient:
         if not self.is_available():
             raise RuntimeError("FFmpeg service not available for battle")
 
-        # Save input as baseline (PNG for lossless reference)
-        baseline_file = f"battle_baseline_{uuid.uuid4().hex[:8]}.png"
-        self._save_temp_image(img_array, prefix="battle_baseline")
-        # Rename to our controlled name
-        import os
-        temp_files = list(self.shared_data_dir.glob("battle_baseline_*.png"))
-        if temp_files:
-            temp_files[0].rename(self.shared_data_dir / baseline_file)
+        # Every file of this battle carries its own id and is recorded in
+        # `created`, so concurrent battles never touch each other's files
+        # (Ex 10, G). Before, the baseline was found with a glob over all
+        # battles' baselines and cleanup globbed and deleted every battle's
+        # files, which broke parallel battles (#27).
+        run_id = uuid.uuid4().hex
+        baseline_file = f"battle_{run_id}_baseline.png"
+        created = [baseline_file]
 
         try:
+            Image.fromarray(img_array.astype(np.uint8)).save(
+                self.shared_data_dir / baseline_file, format="PNG")
+
             # Get raw size (baseline PNG size)
             raw_size = self._get_file_size(baseline_file)
 
             # Find best JPEG quality
-            jpeg_q, jpeg_file, jpeg_size = self._find_best_jpeg_quality(baseline_file, target_size_bytes)
+            jpeg_q, jpeg_file, jpeg_size = self._find_best_jpeg_quality(
+                baseline_file, target_size_bytes, run_id, created)
 
             # Find best JPEG2000 compression level
             j2k_level, j2k_file, j2k_size = self._find_best_jpeg2000_compression(
-                baseline_file, target_size_bytes, raw_size
+                baseline_file, target_size_bytes, raw_size, run_id, created
             )
 
             # Compute metrics for JPEG
@@ -391,15 +411,8 @@ class FFmpegClient:
             return result
 
         finally:
-            # Clean up all temporary files
-            self._cleanup(baseline_file)
-            # Clean up any battle-related files
-            for pattern in ["battle_jpeg_q*.jpg", "battle_j2k_l*.jp2", "battle_baseline_*.png"]:
-                for f in self.shared_data_dir.glob(pattern):
-                    try:
-                        f.unlink(missing_ok=True)
-                    except Exception:
-                        pass
+            # Delete exactly the files this battle created, nothing else
+            self._cleanup(*created)
 
 
 def get_ffmpeg_client() -> FFmpegClient:

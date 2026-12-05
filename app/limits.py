@@ -12,9 +12,12 @@
 images/amazonas.jpg (6.2 MB, 2337x1506 = 3.5 MP), used in the README
 examples, is well inside both limits.
 """
+import functools
 import io
 import json
+import threading
 import warnings
+from contextlib import contextmanager
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image
@@ -23,6 +26,19 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024          # 20 MB per image upload
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024       # boundaries, headers, form fields
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
 MAX_IMAGE_PIXELS = 25_000_000                # 25 MP, e.g. 6000x4000 photos
+# CPU-heavy endpoints (Ex 10, G) are plain `def` routes, so FastAPI runs them
+# in its threadpool and the event loop stays free for /health and other
+# requests. At most MAX_CONCURRENT_IMAGE_JOBS run at once, so 100 parallel
+# uploads cannot hold 100 decoded images in memory; the others wait up to
+# IMAGE_JOB_WAIT_S for a slot, then get 503.
+MAX_CONCURRENT_IMAGE_JOBS = 4
+IMAGE_JOB_WAIT_S = 60
+_image_jobs = threading.BoundedSemaphore(MAX_CONCURRENT_IMAGE_JOBS)
+
+# /jpeg/encode runs the pure-Python Mini-JPEG codec (~42 us per pixel), so it
+# gets its own, smaller pixel limit (Ex 10, G).
+MAX_JPEG_ENCODE_PIXELS = 1_000_000   # ~45 s worst case; amazonas_1_2.jpg (0.34 MP) ~15 s
+
 # JSON body limit for /color/* (Ex 10, F): 10,000 pixels written as
 # {"r": 255, "g": 255, "b": 255} take ~330 KB, so 512 KB leaves room for
 # pretty-printed JSON and still stops multi-MB bodies before parsing.
@@ -65,6 +81,29 @@ def open_upload_image(file: UploadFile) -> Image.Image:
             status_code=400,
             detail=f"Image too large (max {MAX_IMAGE_PIXELS // 1_000_000} megapixels)")
     return img
+
+
+@contextmanager
+def image_job_slot():
+    """Hold one of the MAX_CONCURRENT_IMAGE_JOBS slots for a CPU-heavy job."""
+    if not _image_jobs.acquire(timeout=IMAGE_JOB_WAIT_S):
+        raise HTTPException(status_code=503, detail="Server busy, try again later")
+    try:
+        yield
+    finally:
+        _image_jobs.release()
+
+
+def image_job(func):
+    """Route decorator: run the (sync) route body inside image_job_slot().
+
+    functools.wraps keeps the signature, which FastAPI reads for parameters.
+    """
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with image_job_slot():
+            return func(*args, **kwargs)
+    return wrapper
 
 
 class BodySizeLimitMiddleware:

@@ -493,3 +493,122 @@ def test_body_limit_applies_per_path():
                                                 limits={"/color/": limits.MAX_JSON_BODY_BYTES})
     assert middleware._limit_for("/color/rgb-to-yuv") == limits.MAX_JSON_BODY_BYTES
     assert middleware._limit_for("/image/resize") == limits.MAX_REQUEST_BYTES
+
+
+# ============================================================
+# Group G: event loop kept free + battles isolated
+# (#4 one large photo on /jpeg/encode, #25 100 concurrent encodes,
+#  #27 concurrent battles racing on the shared dir)
+# ============================================================
+
+import asyncio                                       # noqa: E402
+import concurrent.futures as cf                      # noqa: E402
+
+import numpy as np                                   # noqa: E402
+
+from app.routers import battle as battle_router      # noqa: E402
+from app.routers import color as color_router        # noqa: E402
+from app.routers import image as image_router        # noqa: E402
+from app.routers import jpeg as jpeg_router          # noqa: E402
+from services.ffmpeg_client import FFmpegClient      # noqa: E402
+
+
+@pytest.mark.parametrize("route", [battle_router.battle, color_router.rgb_to_yuv,
+                                   image_router.resize_image,
+                                   image_router.chroma_subsampling, jpeg_router.jpeg_encode])
+def test_heavy_routes_are_sync(route):
+    """#4/#25: sync routes run in the threadpool, not on the event loop."""
+    assert not asyncio.iscoroutinefunction(route)
+
+
+def test_health_answers_while_jpeg_encode_runs(monkeypatch):
+    """#4: a slow /jpeg/encode no longer blocks /health."""
+    def slow_minijpeg(img, quality):
+        time.sleep(2)
+        return img, 1
+    monkeypatch.setattr(jpeg_router, "MiniJPEG", slow_minijpeg)
+    with cf.ThreadPoolExecutor(1) as pool:
+        future = pool.submit(api.post, "/jpeg/encode",
+                             files={"file": ("t.png", _png(16, 16), "image/png")})
+        time.sleep(0.3)                      # the encode is now running
+        start = time.monotonic()
+        assert api.get("/health").status_code == 200
+        assert time.monotonic() - start < 1.0
+        assert future.result(timeout=10).status_code == 200
+
+
+def test_jpeg_encode_pixel_cap():
+    """#4: /jpeg/encode refuses images over its own (smaller) limit."""
+    side = int(limits.MAX_JPEG_ENCODE_PIXELS ** 0.5) + 1
+    r = api.post("/jpeg/encode",
+                 files={"file": ("b.png", _png_header_only(side, side), "image/png")})
+    assert r.status_code == 400
+    assert "/jpeg/encode" in r.json()["detail"]
+
+
+def test_busy_server_answers_503(monkeypatch):
+    """#25: when every image slot is taken, requests get 503 instead of piling up."""
+    monkeypatch.setattr(limits, "IMAGE_JOB_WAIT_S", 0.1)
+    taken = [limits._image_jobs.acquire(timeout=1) for _ in range(limits.MAX_CONCURRENT_IMAGE_JOBS)]
+    try:
+        assert all(taken)
+        r = api.post("/image/resize", params={"scale": 2},
+                     files={"file": ("t.png", _png(16, 16), "image/png")})
+        assert r.status_code == 503
+    finally:
+        for _ in taken:
+            limits._image_jobs.release()
+
+
+class _FakeWorkerClient(FFmpegClient):
+    """FFmpegClient whose worker calls happen in a local dir, slowly.
+
+    Encoded size depends on the INPUT file's size, so a battle that reads
+    another battle's baseline gets a different (wrong) answer, and any
+    missing input file raises, as the real worker would (404).
+    """
+
+    def is_available(self):
+        return True
+
+    def _worker_op(self, endpoint, payload):
+        time.sleep(0.002)
+        d = self.shared_data_dir
+        if endpoint == "/metrics":
+            for key in ("reference_file", "distorted_file"):
+                if not (d / payload[key]).exists():
+                    raise RuntimeError(f"missing {payload[key]}")
+            return {"success": True, "psnr": 30.0, "ssim": 0.9}
+        src = d / payload["input_file"]
+        if not src.exists():
+            raise RuntimeError(f"missing {payload['input_file']}")
+        knob = payload.get("q") or payload.get("compression_level")
+        (d / payload["output_file"]).write_bytes(b"x" * (src.stat().st_size // knob))
+        return {"success": True}
+
+
+def _battle_image(seed):
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, 256, size=(32 + 8 * seed, 32, 3), dtype=np.uint8)
+
+
+def test_parallel_battles_are_isolated(tmp_path):
+    """#27: 8 battles at once give the same answers as one at a time."""
+    client = _FakeWorkerClient(shared_data_dir=str(tmp_path))
+    images = [_battle_image(i) for i in range(8)]
+    expected = [client.battle(img, 3000) for img in images]
+    assert list(tmp_path.iterdir()) == []
+    with cf.ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda img: client.battle(img, 3000), images))
+    assert results == expected
+    assert list(tmp_path.iterdir()) == []      # every battle cleaned up its own files
+
+
+def test_battle_cleanup_leaves_other_files_alone(tmp_path):
+    """#27: cleanup deletes only this battle's files, never by glob."""
+    others = ["battle_baseline_deadbeef.png", "battle_jpeg_q5_deadbeef.jpg",
+              "battle_j2k_l3_deadbeef.jp2", "battle_0123_baseline.png"]
+    for name in others:
+        (tmp_path / name).write_bytes(b"someone else's file")
+    _FakeWorkerClient(shared_data_dir=str(tmp_path)).battle(_battle_image(1), 3000)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(others)

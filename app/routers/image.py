@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from PIL import Image
 import numpy as np
 
-from app.limits import open_upload_image
+from app.limits import image_job, open_upload_image
 from app.schemas import ResizeRequest, ChromaRequest
 from services.color import ColorTranslator
 from services.ffmpeg_client import get_ffmpeg_client
@@ -43,8 +43,11 @@ def _image_to_response(img_array: np.ndarray, format: str = "PNG") -> Response:
     return Response(content=buf.getvalue(), media_type=media_type)
 
 
+# Plain `def` (not `async def`): FastAPI runs it in the threadpool, so the
+# CPU work does not block the event loop (Ex 10, G)
 @router.post("/resize")
-async def resize_image(
+@image_job
+def resize_image(
     file: UploadFile = File(..., description="Image file to resize"),
     scale: int = Query(default=2, ge=1, description="Downscale factor (>=1)")
 ):
@@ -79,8 +82,11 @@ async def resize_image(
     return _image_to_response(resized_array)
 
 
+# Plain `def` (not `async def`): FastAPI runs it in the threadpool, so the
+# CPU work does not block the event loop (Ex 10, G)
 @router.post("/chroma")
-async def chroma_subsampling(
+@image_job
+def chroma_subsampling(
     file: UploadFile = File(..., description="Image file"),
     subsampling: str = Query(default="4:2:0", pattern=r"^(4:4:4|4:2:2|4:2:0)$",
                               description="Chroma subsampling mode")

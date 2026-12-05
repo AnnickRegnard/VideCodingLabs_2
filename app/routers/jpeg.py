@@ -5,7 +5,7 @@ Provides Mini-JPEG encoding using services/mini_jpeg.py.
 from fastapi import APIRouter, UploadFile, File, Query, HTTPException
 import numpy as np
 
-from app.limits import open_upload_image
+from app.limits import MAX_JPEG_ENCODE_PIXELS, image_job, open_upload_image
 from app.schemas import JPEGEncodeRequest, JPEGEncodeResponse
 from services.color import ColorTranslator
 from services.mini_jpeg import MiniJPEG, psnr
@@ -18,6 +18,13 @@ def _load_image_grayscale(file: UploadFile) -> np.ndarray:
     try:
         # Size and pixel limits checked before decoding (Ex 10, E)
         img = open_upload_image(file)
+        # Mini-JPEG is pure Python (~42 us per pixel): cap the image so one
+        # request cannot run for minutes (Ex 10, G)
+        if img.width * img.height > MAX_JPEG_ENCODE_PIXELS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Image too large for /jpeg/encode: "
+                       f"max {MAX_JPEG_ENCODE_PIXELS / 1_000_000:g} MP")
         # Convert to RGB first if needed
         if img.mode != "RGB":
             img = img.convert("RGB")
@@ -45,8 +52,11 @@ def _crop_to_multiple_of_8(img: np.ndarray) -> np.ndarray:
     return img[:new_h, :new_w]
 
 
+# Plain `def` (not `async def`): FastAPI runs it in the threadpool, so the
+# CPU work does not block the event loop (Ex 10, G)
 @router.post("/encode", response_model=JPEGEncodeResponse)
-async def jpeg_encode(
+@image_job
+def jpeg_encode(
     file: UploadFile = File(..., description="Image file to encode"),
     quality_factor: int = Query(default=50, ge=1, le=100, description="JPEG quality factor (1-100)")
 ):

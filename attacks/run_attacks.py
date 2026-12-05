@@ -1136,8 +1136,8 @@ def attack_27():
     consistent = sum(1 for n, (s, _, r) in api_runs
                      if s == 200 and _same_battle(r.json(), refs[n]))
     res.add(f"through the API (4 parallel POST /battle): {consistent}/4 correct in "
-            f"{time.monotonic() - t0:.1f}s -> masked today because the async "
-            "endpoint blocks the event loop (attack 25)")
+            f"{time.monotonic() - t0:.1f}s (before the fixes the async endpoint ran "
+            "them one at a time, which hid the race)")
     leftovers = data_files()
     res.add(f"/data files left after the race: {len(leftovers)}")
     res.verdict = "WORKED" if wrong or errors else "BLOCKED"

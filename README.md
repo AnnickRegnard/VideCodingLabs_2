@@ -222,21 +222,23 @@ curl -X POST http://localhost:8000/image/chroma \
 
 ### Mini-JPEG Encode
 
+/jpeg/encode runs a pure-Python codec, so it accepts images up to 1 MP (Ex 10); the examples use the half-size `amazonas_1_2.jpg` (~15 s). Larger images get `400 Image too large for /jpeg/encode: max 1 MP`.
+
 ```bash
 # Quality factor 50 (default)
 curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas.jpg" \
+  -F "file=@images/amazonas_1_2.jpg" \
   -F "quality_factor=50"
-# Response: {"size_rle_pairs": 2657, "estimated_bytes": 5314, "psnr": 22.59, "quality_factor": 50}
+# Response: {"size_rle_pairs": 79905, "estimated_bytes": 159810, "psnr": 32.82, "quality_factor": 50}
 
 # Quality factor 90
 curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas.jpg" \
+  -F "file=@images/amazonas_1_2.jpg" \
   -F "quality_factor=90"
 
 # Quality factor 10 (high compression)
 curl -X POST http://localhost:8000/jpeg/encode \
-  -F "file=@images/amazonas.jpg" \
+  -F "file=@images/amazonas_1_2.jpg" \
   -F "quality_factor=10"
 ```
 
