@@ -1,18 +1,22 @@
-# S1 dependencies (existing)
-numpy
-scipy
-pillow
-matplotlib
-humanize
-PyWavelets
+# Dependencies installed in the API image (Dockerfile).
+# Versions pinned from `pip freeze` of the image built on 2026-12-05 so the
+# build is reproducible when graded (Ex 9, #13).
+# S1-only packages (matplotlib, humanize) live in requirements-s1.txt (Ex 9, #3).
 
-# Practice 1 dependencies
-fastapi
-uvicorn[standard]
-python-multipart
-requests
+# S1 core, used by services/
+numpy==2.4.6
+scipy==1.17.1
+pillow==13.0.0
+PyWavelets==1.9.0
 
-# Test dependencies
-pytest
-pytest-cov
-httpx
+# Practice 1 API
+fastapi==0.165.2
+# Plain uvicorn: the [standard] extras only help high-concurrency I/O (Ex 9, #4)
+uvicorn==0.55.0
+python-multipart==0.0.34
+requests==2.34.2
+
+# Test dependencies: kept in the image so `docker compose run api pytest` works (Ex 7)
+pytest==9.2.0
+pytest-cov==7.1.0
+httpx==0.29.0
