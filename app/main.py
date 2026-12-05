@@ -3,7 +3,9 @@
 This module creates the FastAPI app with all endpoints registered.
 """
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 
+from app.errors import validation_error_handler
 from app.limits import BodySizeLimitMiddleware, MAX_JSON_BODY_BYTES, MAX_REQUEST_BYTES
 # Import routers
 from app.routers import color, image, jpeg, battle
@@ -14,6 +16,9 @@ app = FastAPI(
     description="JPEG as a Service - Video Coding Practice 1",
     version="1.0.0"
 )
+
+# 422 answers without echoing the invalid input back (Ex 10, H)
+app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 # Refuse request bodies larger than an image upload may be (Ex 10, E), and
 # JSON bodies for the pixel conversion larger than 512 KB (Ex 10, F)

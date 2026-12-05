@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from PIL import Image
 import numpy as np
 
+from app.errors import public_error
 from app.limits import image_job, open_upload_image
 from app.schemas import ResizeRequest, ChromaRequest
 from services.color import ColorTranslator
@@ -30,7 +31,7 @@ def _load_image(file: UploadFile) -> np.ndarray:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
+        raise public_error(400, "Invalid image file", e)
 
 
 def _image_to_response(img_array: np.ndarray, format: str = "PNG") -> Response:
@@ -77,7 +78,7 @@ def resize_image(
     try:
         resized_array = ffmpeg_client.resize(img_array, scale)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Resize failed: {str(e)}")
+        raise public_error(500, "Resize failed", e)
 
     return _image_to_response(resized_array)
 
@@ -114,6 +115,6 @@ def chroma_subsampling(
     try:
         processed_array = ffmpeg_client.chroma_subsampling(img_array, subsampling)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Chroma subsampling failed: {str(e)}")
+        raise public_error(500, "Chroma subsampling failed", e)
 
     return _image_to_response(processed_array)

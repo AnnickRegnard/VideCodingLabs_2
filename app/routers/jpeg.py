@@ -5,6 +5,7 @@ Provides Mini-JPEG encoding using services/mini_jpeg.py.
 from fastapi import APIRouter, UploadFile, File, Query, HTTPException
 import numpy as np
 
+from app.errors import public_error
 from app.limits import MAX_JPEG_ENCODE_PIXELS, image_job, open_upload_image
 from app.schemas import JPEGEncodeRequest, JPEGEncodeResponse
 from services.color import ColorTranslator
@@ -39,7 +40,7 @@ def _load_image_grayscale(file: UploadFile) -> np.ndarray:
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid image: {str(e)}")
+        raise public_error(400, "Invalid image file", e)
 
 
 def _crop_to_multiple_of_8(img: np.ndarray) -> np.ndarray:

@@ -234,7 +234,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         ]
 
         result = self._run_ffmpeg(cmd)
-        self._send_json(result)
+        self._send_result(result)
 
     def _handle_chroma(self, data):
         """Handle chroma subsampling request."""
@@ -260,7 +260,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         ]
 
         result = self._run_ffmpeg(cmd)
-        self._send_json(result)
+        self._send_result(result)
 
     # ------------------------------------------------------------
     # Fixed operations used by /battle (Ex 10, A). Each one accepts only
@@ -309,7 +309,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         input_path, output_path = paths
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS, "-i", input_path,
                "-q:v", str(q), "-update", "1", *OUTPUT_LIMITS, output_path]
-        self._send_json(self._run_ffmpeg(cmd))
+        self._send_result(self._run_ffmpeg(cmd))
 
     def _handle_encode_jpeg2000(self, data):
         """Encode one image as JPEG2000 (libopenjpeg) at a compression level."""
@@ -323,7 +323,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         cmd = ["ffmpeg", "-y", "-loglevel", "error", *INPUT_OPTS, "-i", input_path,
                "-c:v", "libopenjpeg", "-compression_level", str(level),
                "-update", "1", *OUTPUT_LIMITS, output_path]
-        self._send_json(self._run_ffmpeg(cmd))
+        self._send_result(self._run_ffmpeg(cmd))
 
     def _handle_metrics(self, data):
         """PSNR and SSIM of distorted_file against reference_file.
@@ -351,7 +351,7 @@ class FFmpegHandler(BaseHTTPRequestHandler):
                    "-lavfi", metric, "-f", "null", "-"]
             result = self._run_ffmpeg(cmd)
             if not result.get("success"):
-                self._send_json(result)
+                self._send_result(result)
                 return
             metrics[metric] = parse_metric(metric, result.get("stderr", ""))
         self._send_json({"success": True, **metrics})
@@ -422,6 +422,21 @@ class FFmpegHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps(data).encode('utf-8'))
+
+    def _send_result(self, result):
+        """Send the outcome of one ffmpeg run WITHOUT its internals (Ex 10, H).
+
+        stdout/stderr/command stay in the worker (the failure is logged with
+        ffmpeg's last stderr lines); the client only learns success or a
+        generic error. /metrics parses stderr itself before calling this.
+        """
+        if result.get("success"):
+            self._send_json({"success": True})
+            return
+        logger.warning("ffmpeg failed client=%s error=%s stderr_tail=%r",
+                       self.client_address[0], result.get("error", "-"),
+                       (result.get("stderr") or "")[-500:])
+        self._send_json({"success": False, "error": "FFmpeg operation failed"})
 
     def _send_error(self, status, message):
         """Send error response."""

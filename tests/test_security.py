@@ -612,3 +612,78 @@ def test_battle_cleanup_leaves_other_files_alone(tmp_path):
         (tmp_path / name).write_bytes(b"someone else's file")
     _FakeWorkerClient(shared_data_dir=str(tmp_path)).battle(_battle_image(1), 3000)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(others)
+
+
+# ============================================================
+# Group H: generic error messages
+# (#28 internal details in error messages)
+# ============================================================
+
+from unittest.mock import MagicMock, patch           # noqa: E402
+
+INTERNAL_MARKERS = ["/data/", "/etc/", "/tmp/", "Errno", "stderr", "command",
+                    "cannot identify", "Traceback", "-protocol_whitelist"]
+
+
+def _assert_no_internals(text):
+    found = [m for m in INTERNAL_MARKERS if m in text]
+    assert not found, f"internal details leaked: {found}: {text[:200]}"
+
+
+@pytest.mark.parametrize("endpoint,params", UPLOAD_ENDPOINTS)
+@pytest.mark.parametrize("payload", [b"not an image", b"\xff\xd8\xff\xe0 truncated jpeg", b""])
+def test_invalid_upload_gets_generic_message(endpoint, params, payload):
+    """#28: Pillow's error text is logged, not returned."""
+    r = api.post(endpoint, params=params, files={"file": ("x.png", payload, "image/png")})
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Invalid image file"
+
+
+def test_battle_failure_hides_worker_stderr():
+    """#28: ffmpeg stderr / paths from a failed battle never reach the client."""
+    secret = ("FFmpeg operation /encode/jpeg failed: /data/battle_x.png: "
+              "[Errno 2] No such file; command=ffmpeg -protocol_whitelist file")
+    fake = MagicMock()
+    fake.is_available.return_value = True
+    fake.battle.side_effect = RuntimeError(secret)
+    with patch("app.routers.battle.get_ffmpeg_client", return_value=fake):
+        r = api.post("/battle", params={"target_size_bytes": 5000},
+                     files={"file": ("t.png", _png(16, 16), "image/png")})
+    assert r.status_code == 500
+    _assert_no_internals(r.text)
+
+
+def test_resize_failure_hides_details():
+    fake = MagicMock()
+    fake.resize.side_effect = RuntimeError("FFmpeg resize failed: /data/resize_in_x.png Errno 13")
+    with patch("app.routers.image.get_ffmpeg_client", return_value=fake):
+        r = api.post("/image/resize", params={"scale": 2},
+                     files={"file": ("t.png", _png(16, 16), "image/png")})
+    assert r.status_code == 500
+    assert r.json()["detail"] == "Resize failed"
+
+
+def test_422_does_not_echo_input():
+    """#28: validation errors keep location and reason, not the whole input."""
+    r = api.post("/color/rgb-to-yuv", json={"pixels": [PIXEL] * (MAX_PIXELS_PER_REQUEST + 1)})
+    assert r.status_code == 422
+    assert len(r.content) < 2000
+    assert all("input" not in err for err in r.json()["detail"])
+
+
+def test_worker_failure_response_has_no_stderr_or_command(worker, monkeypatch):
+    """#28: the worker logs ffmpeg's stderr but only answers success/failure."""
+    base, _, _ = worker
+
+    def failing(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, stdout="",
+                                           stderr="/data/in.png: Invalid data found")
+    monkeypatch.setattr(ffmpeg_worker.subprocess, "run", failing)
+    r = _post(base, "/encode/jpeg", {"input_file": "in.png", "output_file": "o.jpg", "q": 5})
+    assert r.json() == {"success": False, "error": "FFmpeg operation failed"}
+
+
+def test_worker_success_response_is_minimal(worker):
+    base, _, _ = worker
+    r = _post(base, "/resize", {"input_file": "in.png", "output_file": "o.png", "scale": 2})
+    assert r.json() == {"success": True}

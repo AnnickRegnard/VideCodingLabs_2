@@ -2,9 +2,10 @@
 
 Provides RGB <-> YUV conversion using ColorTranslator from services.
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 import numpy as np
 
+from app.errors import public_error
 from app.schemas import RGBToYUVRequest, RGBToYUVResponse
 from services.color import ColorTranslator
 
@@ -55,4 +56,4 @@ def rgb_to_yuv(request: RGBToYUVRequest):
         return RGBToYUVResponse(pixels=result)
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Conversion failed: {str(e)}")
+        raise public_error(400, "Conversion failed", e)
