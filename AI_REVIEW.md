@@ -75,3 +75,31 @@ The FFmpeg image is unchanged: the Alpine switch (#1) was rejected (evidence bel
 | Cleanup as non-root | `ls -A /data` in ffmpeg after the requests | 0 files left |
 | Tests + coverage | `docker compose run --rm api pytest --cov=app --cov=services` | **73 passed**, total coverage **72%** (≥ 70%) |
 | Sizes | `docker images` | API 721 → 584 MB, FFmpeg 809 → 809 MB ([before](docs/image_sizes_before.txt) / [after](docs/image_sizes_after.txt)) |
+
+## Bonus: smallest image
+
+Multi-stage `Dockerfile`:
+- **Builder stage:** runs `pip install --no-cache-dir --no-compile --prefix=/install`
+  and deletes the self-test folders that numpy, scipy and the other packages
+  ship inside `site-packages` (`*/tests`); they are never run in this image.
+- **Runtime stage:** the same pinned `python:3.11-slim-bookworm` base. It
+  copies only `/install` plus `app/`, `services/`, `tests/` and
+  `ffmpeg_worker.py`, and runs as the non-root `app` user (UID 1000).
+- **Tests stay in the image,** so the exact command the Ex 7 statement requires
+  still works. Keeping that command is why Ex 9 #5 rejected a test/runtime
+  split; this bonus keeps the tests and only removes build leftovers and
+  unused package test suites.
+
+| Image | Size (`docker images`) |
+|---|---|
+| API before Ex 9 | 721 MB |
+| API after Ex 9 (single stage) | 584 MB |
+| **API, bonus multi-stage** | **457 MB** (−127 MB, −21.7 % vs single stage; −36.6 % vs before Ex 9) |
+
+Installed packages in the runtime image: 205 MB `site-packages` (the base
+image itself has 14 MB). Raw output in
+[docs/image_sizes_bonus.txt](docs/image_sizes_bonus.txt).
+
+Verified with `docker compose run --rm api pytest --cov=app --cov=services`:
+**192 passed, coverage 88 %**. `id` in the image gives `uid=1000(app)`, and the
+whole README example set was re-run against it (see PROMPTS.md → Bonus).
