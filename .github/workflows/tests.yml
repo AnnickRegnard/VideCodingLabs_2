@@ -1,0 +1,27 @@
+# CI (bonus): build both images with Docker Compose and run the test suite
+# inside the API container, exactly as in the README. Fails if any test fails
+# or if total coverage drops below 70 %.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest   # Docker and the Compose v2 plugin are preinstalled
+    timeout-minutes: 20
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Build the api and ffmpeg images
+        run: docker compose build
+
+      # `run` also starts the ffmpeg service first (depends_on: service_healthy)
+      - name: Run pytest with coverage inside the api container
+        run: docker compose run --rm api pytest --cov=app --cov=services --cov-fail-under=70
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
