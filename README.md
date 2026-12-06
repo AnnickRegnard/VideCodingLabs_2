@@ -372,12 +372,12 @@ by `s1_scripts/`. Details and known limitations: [AI_ATTACKS.md](AI_ATTACKS.md).
 
 | | |
 |---|---|
-| Ex 1: Swagger UI at `/docs` | ![Swagger UI](docs/screenshots/ex1_docs.png) |
-| Ex 4: `POST /color/rgb-to-yuv` | ![rgb-to-yuv](docs/screenshots/ex4_color.png) |
-| Ex 4: `POST /image/resize` | ![resize](docs/screenshots/ex4_resize.png) |
-| Ex 4: `POST /image/chroma` | ![chroma](docs/screenshots/ex4_chroma.png) |
-| Ex 4: `POST /jpeg/encode` | ![jpeg encode](docs/screenshots/ex4_jpeg_encode.png) |
-| Ex 7: pytest coverage in Docker | ![coverage](docs/screenshots/ex7_coverage.png) |
+| Ex 1: Swagger UI at `/docs` | ![Swagger UI](docs/screenshots/exercise1.2.jpeg) |
+| Ex 4: `POST /color/rgb-to-yuv` | ![rgb-to-yuv](docs/screenshots/exercise4.2.jpeg) |
+| Ex 4: `POST /image/resize` | ![resize](docs/screenshots/exercise4.3.jpeg) |
+| Ex 4: `POST /image/chroma` | ![chroma](docs/screenshots/exercise4.4.jpeg) |
+| Ex 4: `POST /jpeg/encode` | ![jpeg encode](docs/screenshots/exercise4.5.jpeg) |
+| Ex 7: pytest coverage in Docker | ![coverage](docs/screenshots/exercise7.1.jpeg) |
 
 ---
 
