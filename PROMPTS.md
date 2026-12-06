@@ -58,8 +58,6 @@ and then entered on the google chrome browser and browsed http://localhost:8000/
 - [ ] Run container: `docker run --rm practice1-ffmpeg`
 - [ ] Verify output shows ffmpeg version with OpenJPEG/JPEG2000 support
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
 
 ### Verification Output
 ```text
@@ -175,9 +173,6 @@ tests/test_s1.py::test_full_pipeline_mini_jpeg PASSED
   - `POST /jpeg/encode` with image upload and quality_factor
 - [ ] Verify JSON responses match schemas
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
-
 ### Verification Notes
 <!-- Add verification results here -->
 Re-verified at the final hand-in (2026-12-05) on a clean `docker compose down -v && docker compose up --build -d`, README examples run exactly as written:
@@ -219,8 +214,6 @@ Re-verified at the final hand-in (2026-12-05) on a clean `docker compose down -v
 - [ ] Verify `docker run --rm practice1-ffmpeg ffmpeg -version` still works
 - [ ] Clean up: `docker-compose down -v`
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
 
 ### Justification Paragraph (Hand-written)
 We build a shared volume named /data, on both containers, unified with a HTTP servidor named ffmpeg_worker.py inside a FFmpeg container.
@@ -581,9 +574,6 @@ def test_battle_without_ffmpeg_service(test_image_file, monkeypatch):
 - [x] AFTER sizes: `docker images` → `docs/image_sizes_after.txt`
 - [x] `AI_REVIEW.md` written
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
-
 ### Verification Notes
 - **#1 Alpine for FFmpeg: rejected, with evidence.** `alpine:3.25` ships ffmpeg 9.1 with only the native `jpeg2000` encoder. `ffmpeg -encoders | grep -i openjpeg` returns nothing, and `-c:v libopenjpeg` fails with `Unknown encoder 'libopenjpeg'` (exit 8). The Debian image lists `libopenjpeg` and the same command exits 0. It was never applied, so nothing had to be reverted. The README battle example was not changed (that was tied to #1). The first Alpine attempt failed on network errors (`apk` I/O / DNS) and was simply retried.
 - **Base image:** unpinned `python:3.11-slim` had already moved to Debian 13 "trixie"; it is now pinned to `python:3.11-slim-bookworm` (Debian 12), as decided.
@@ -713,8 +703,6 @@ Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/enco
 - [x] README examples run for real with query parameters; responses pasted from the real output.
 - [x] Final state: both containers healthy, restarts 0, no OOM kill, `/data` empty.
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
 
 ### Verification Notes
 <!-- Add verification results here -->
@@ -805,8 +793,6 @@ Answers to the two questions asked during this check: screenshots → "I'll take
 - [x] `.github/workflows/tests.yml`: on push and pull request, `docker compose build` then `docker compose run --rm api pytest --cov=app --cov=services --cov-fail-under=70`; the same command passes locally (192 passed, 88 %). The workflow itself runs on GitHub after the next push.
 - [x] Multi-stage `Dockerfile` built, `docker images` measured, full test suite and all README examples run against it, `id` = 1000.
 
-### Manual Fixes
-<!-- Log any manual fixes needed here -->
 
 ### Verification Notes
 - API image: 584 MB (single stage, after Ex 9) → **457 MB** multi-stage (−21.7 %); raw output in `docs/image_sizes_bonus.txt`. Kept, numbers in AI_REVIEW.md → "Bonus: smallest image".
