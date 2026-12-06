@@ -174,7 +174,6 @@ tests/test_s1.py::test_full_pipeline_mini_jpeg PASSED
 - [ ] Verify JSON responses match schemas
 
 ### Verification Notes
-<!-- Add verification results here -->
 Re-verified at the final hand-in (2026-12-05) on a clean `docker compose down -v && docker compose up --build -d`, README examples run exactly as written:
 - `POST /color/rgb-to-yuv` `{"pixels": [{"r": 255, "g": 128, "b": 0}]}` → 200 `{"pixels":[{"y":146,"u":53,"v":193}]}`
 - `POST /image/resize?scale=2` / `?scale=4` with `amazonas.jpg` → 200 PNG 1168×753 / 584×376
@@ -276,7 +275,6 @@ Task:
 4. Show me the exact diff/lines changed and run `pytest -v`.
 
 ### Verification Notes
-<!-- Add verification results here -->
 Re-verified at the final hand-in (2026-12-05), clean stack, README examples as written:
 - `POST /battle?target_size_bytes=5000` with `amazonas.jpg` → 200 in ~27 s: JPEG 235374 B (q 31, PSNR 29.94, SSIM 0.7777), JPEG2000 4012 B (level 1315, PSNR 18.35, SSIM 0.304), winner `jpeg`
 - `POST /battle?target_size_bytes=20000` → 200: JPEG2000 16220 B, winner `jpeg`
@@ -692,7 +690,6 @@ Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/enco
 > I said no to that rm. Tell me exactly where /tmp_r.png is (inside a container or on my Windows machine) and why it was created there. Don't delete anything outside the repo. Use a temp folder inside the repo that is in .gitignore (e.g. attacks/tmp/) for any future temp files, and continue with the rest of the prompt.
 
 ### Verification Steps
-<!-- Checklist of what was verified -->
 - [x] Worker request logging added first (`160c682`): every request and ffmpeg command line is visible in `docker compose logs ffmpeg`.
 - [x] All 32 attacks run for real with `attacks/run_attacks.py` inside a container on the compose network (command in [AI_ATTACKS.md](AI_ATTACKS.md)); baseline saved in `docs/attacks_before.txt` + `docs/attacks_before_logs.txt` (`b560895`).
 - [x] The script's own first run was checked against the logs and memory numbers: 4 false BLOCKED verdicts (#1, #12, #16, #18) traced to script bugs, fixed, whole suite re-run before the baseline was accepted.
@@ -705,7 +702,6 @@ Question asked: no pixel cap can both keep `amazonas.jpg` working on `/jpeg/enco
 
 
 ### Verification Notes
-<!-- Add verification results here -->
 - **Before the fixes (`b560895`): 19 WORKED + 3 PARTIAL** (#11, #14, #23), 8 BLOCKED (controls), 2 note only. Strongest: `/etc/passwd`, `/proc/self/environ` and the worker source read through `/run` (#13); SSRF to the API's OpenAPI document (#15); a 21 KB PNG cost +2.66 GB API RAM on `/jpeg/encode` (#3); the API went `unhealthy` under one large `/jpeg/encode` (#4) and under 100 concurrent ones (#25); all 8 parallel battles crashed (#27).
 - **After the fixes (`docs/attacks_after.txt`): 29 BLOCKED, 1 WORKED = accepted risk (#30, no auth between API and worker), 2 note only (#31 accepted risk, only reachable from `s1_scripts/`; #32).** During #25, API `/health` stayed ≤ 1.4 s with 0 failures; #27 8/8 correct and 4/4 through the API in parallel.
 - Tests: 192 pass (119 in `tests/test_security.py`), coverage 88 % (74 % after the first fix group).
@@ -780,7 +776,15 @@ Answers to the two questions asked during this check: screenshots → "I'll take
 - Ex 8 note: the Ex 8 verification notes say all curl examples were tested, but the battle examples returned 422 and `scale=4` ran as 2 (form fields instead of query parameters); fixed in Ex 10 Prompt 6.
 - Ex 2: the pasted `ffmpeg -version` output was moved inside its code block (content unchanged).
 - `.gitignore`: added the PNGs the README examples write into the repo root. `.dockerignore`: added `attacks/` and `.github/` (`docs/` and `*.md` were already excluded; no Markdown file is needed in an image).
-- Still to do by hand: the screenshots (`docs/screenshots/ex1_docs.png`, `ex4_color.png`, `ex4_resize.png`, `ex4_chroma.png`, `ex4_jpeg_encode.png`, `ex7_coverage.png`) and the empty "Manual Fixes" sections (Ex 2, 4, 5, 9, 10, Bonus).
+- Screenshots: taken by hand afterwards and added to `docs/screenshots/` (`exercise*.jpeg`), embedded in the README "Screenshots" section.
+- "Manual Fixes" sections: only included where there were manual fixes (Ex 3, Ex 6); not added for the other exercises.
+
+### Last Cleanup Prompt
+> I don't want to include the manual fixes. For the rest of the "Still to do before handing in" so points 2 and 3 can you do it? For point 3 the part about image.png just leave it as is, and leave my teammates path as well in exercise.2.txt.
+
+- Updated the outdated "still to do" line above (screenshots are done; no Manual Fixes sections added).
+- Removed the four leftover template comments (`<!-- Add verification results here -->` / `<!-- Checklist of what was verified -->`) from PROMPTS.md.
+- `image.png` and `docs/screenshots/exercise.2.txt` left unchanged, as asked.
 
 ---
 
